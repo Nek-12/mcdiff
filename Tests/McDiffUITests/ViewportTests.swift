@@ -225,7 +225,7 @@ final class ViewportTests: XCTestCase {
             XCTAssertEqual(view.table.rect(ofRow: row).minY - view.scroll.documentVisibleRect.minY, 200, accuracy: 1)
             try await ready(view)
             XCTAssertEqual(view.table.rect(ofRow: row).minY - view.scroll.documentVisibleRect.minY, 200, accuracy: 1)
-            XCTAssertEqual(view.importsExpanded(path: file.path, block: 1), expanded)
+            XCTAssertEqual(view.importsExpanded(path: file.path, block: .diffRow(1)), expanded)
         }
     }
 

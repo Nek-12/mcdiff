@@ -29,7 +29,7 @@ public struct DiffHunk: Sendable, Equatable {
 }
 
 public struct UnchangedSection: Identifiable, Hashable, Sendable {
-    /// Import runs can split one hunk gap into several independently controlled sections.
+    /// Each omitted range owns its source lines and any import folds inside it.
     public var id: Int { oldStart }
     public let beforeHunkIndex: Int
     public let oldStart: Int

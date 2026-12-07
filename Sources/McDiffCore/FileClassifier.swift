@@ -54,7 +54,9 @@ public enum FileClassifier {
         guard supportsWhitespaceAndImportsComparison(path: path), oldContent != newContent else { return false }
         let ext = (path as NSString).pathExtension.lowercased()
         let old = SourceLexing(oldContent, ext: ext), new = SourceLexing(newContent, ext: ext)
-        return isWhitespaceAndImportsOnly(old: old, new: new, oldExtension: ext, newExtension: ext)
+        let oldImports = DiffPresentation.importLines(in: oldContent, filename: path)
+        let newImports = DiffPresentation.importLines(in: newContent, filename: path)
+        return isWhitespaceAndImportsOnly(old: old, new: new, oldImports: oldImports, newImports: newImports)
     }
 
     static func ignoredChanges(file: FileDiff, oldContent: String, newContent: String)
@@ -64,7 +66,10 @@ public enum FileClassifier {
         let old = SourceLexing(oldContent, ext: oldExtension), new = SourceLexing(newContent, ext: newExtension)
         let wholeFile = file.status != "A" && file.status != "D" &&
             oldContent != newContent &&
-            isWhitespaceAndImportsOnly(old: old, new: new, oldExtension: oldExtension, newExtension: newExtension)
+            isWhitespaceAndImportsOnly(
+                old: old, new: new,
+                oldImports: DiffPresentation.importLines(in: oldContent, filename: file.oldPath),
+                newImports: DiffPresentation.importLines(in: newContent, filename: file.path))
         guard let oldNormalized = old.normalized, let newNormalized = new.normalized else { return (wholeFile, []) }
         var changes: [WhitespaceChange] = []
         for hunk in file.hunks {
@@ -76,9 +81,7 @@ public enum FileClassifier {
     }
 
     private static func isWhitespaceAndImportsOnly(old: SourceLexing, new: SourceLexing,
-                                                  oldExtension: String, newExtension: String) -> Bool {
-        let oldImports = DiffPresentation.sourceImportNumbers(old, ext: oldExtension)
-        let newImports = DiffPresentation.sourceImportNumbers(new, ext: newExtension)
+                                                  oldImports: Set<Int>, newImports: Set<Int>) -> Bool {
         func remaining(_ lines: [String], imports: Set<Int>) -> [String] {
             lines.enumerated().compactMap { imports.contains($0.offset + 1) ? nil : $0.element }
         }

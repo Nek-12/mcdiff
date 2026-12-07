@@ -43,6 +43,10 @@ cmp .build/checkouts/Highlightr/src/assets/highlighter/LICENSE "$LICENSES/highli
 cmp .build/checkouts/swift-markdown/LICENSE.txt "$LICENSES/swift-markdown-LICENSE.txt"
 cmp .build/checkouts/swift-markdown/NOTICE.txt "$LICENSES/swift-markdown-NOTICE.txt"
 cmp .build/checkouts/swift-cmark/COPYING "$LICENSES/swift-cmark-COPYING"
+for dependency in tree-sitter tree-sitter-{go,java,javascript,kotlin,python,rust,typescript}; do
+    cmp ".build/checkouts/$dependency/LICENSE" "$LICENSES/$dependency-LICENSE"
+done
+cmp .build/checkouts/tree-sitter/lib/src/unicode/LICENSE "$LICENSES/tree-sitter-unicode-LICENSE"
 sed -n '1,/^[[:space:]]*\*\//p' .build/checkouts/Highlightr/src/assets/highlighter/highlight.min.js > "$WORK/js-notice"
 cmp "$WORK/js-notice" "$LICENSES/highlight.js-NOTICE"
 cmp Sources/McDiff/Resources/Lucide/LICENSE "$WORK/extracted/McDiff.app/Contents/Resources/McDiff_McDiff.bundle/Contents/Resources/Resources/Lucide/LICENSE"

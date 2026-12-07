@@ -20,6 +20,9 @@ final class ContextSectionsTests: XCTestCase {
             return DiffPair(old: line, new: line)
         }
     }
+    private static func content(_ section: UnchangedSection, tailCount: Int = 10) -> ExpandedContext {
+        ExpandedContext(rows: pairs(section, tailCount: tailCount).map(PresentedRow.code))
+    }
     private static func resolved(_ file: FileDiff, tailCount: Int = 4) -> [PresentedRow] {
         let count = file.hunks.last!.oldRange!.upperBound + tailCount
         var old = (1...count).map { $0 == 10 ? "let hiddenNeedle = 10" : "let context\($0) = \($0)" }
@@ -62,7 +65,7 @@ final class ContextSectionsTests: XCTestCase {
         view.contexts.load = { _, section in
             requests += 1
             try await Task.sleep(for: .milliseconds(30))
-            return Self.pairs(section)
+            return Self.content(section)
         }
         view.setFiles([file], presentations: [file.path: DiffPresentation.rows(for: file)])
         view.layoutSubtreeIfNeeded()
@@ -131,7 +134,7 @@ final class ContextSectionsTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(30))
             return Self.resolved(file)
         }
-        view.contexts.load = { _, section in Self.pairs(section) }
+        view.contexts.load = { _, section in Self.content(section) }
         view.setFiles([file], presentations: [file.path: DiffPresentation.rows(for: file)])
         view.layoutSubtreeIfNeeded()
         try await wait { !view.isLayoutPending }
@@ -247,9 +250,11 @@ final class ContextSectionsTests: XCTestCase {
     }
 
     @MainActor
-    func testAutomaticImportRunSearchExpandsOmittedLinesWithOriginalCommentAndCopyTargets() async throws {
+    func testUnchangedParentOwnsImportSearchCommentsAndCopyTargets() async throws {
         _ = NSApplication.shared
-        let old = ["package sample", "", "import ("] + (1...40).map { "\t\"module\($0)\"" } +
+        let old = ["package sample", "", "import ("] + (1...40).map {
+            "\t\"module\($0)\($0 == 24 ? String(repeating: "/nested", count: 90) : "")\""
+        } +
             [")", "", "func main() {}"] + (1...10).map { "// tail \($0)" }
         var new = old
         new[12] = "\t\"replacement10\""
@@ -268,6 +273,7 @@ final class ContextSectionsTests: XCTestCase {
         let view = DiffViewport(frame: NSRect(x: 0, y: 0, width: 900, height: 600))
         let window = NSWindow(contentRect: view.frame, styleMask: [.titled], backing: .buffered, defer: false)
         window.contentView = view
+        view.softWrap = true
         view.expanded = [file.path]
         var pending: CheckedContinuation<[PresentedRow], Never>?
         view.contexts.resolve = { _ in await withCheckedContinuation { pending = $0 } }
@@ -282,8 +288,34 @@ final class ContextSectionsTests: XCTestCase {
         try await wait { if case .ready = view.contexts.preparation(path: file.path) { return !view.isLayoutPending }; return false }
         let after = try XCTUnwrap(view.rows.firstIndex { $0.line(on: .new)?.newNumber == 13 })
         XCTAssertEqual(view.table.rect(ofRow: after).minY - view.scroll.documentVisibleRect.minY, inset, accuracy: 1)
-        XCTAssertEqual(view.rows.filter { if case .imports = $0.content { return true }; return false }.count, 1)
-        XCTAssertEqual(view.rows.filter { if case .context = $0.content { return true }; return false }.count, 1)
+        let parent = file.unchangedSections[1]
+        let parentRow = try contextRow(view, section: parent.id)
+        view.search(query: "module20")
+        try await wait { !view.isSearchPending }
+        XCTAssertNil(view.currentSearchMatch)
+        let childPairs = Self.pairs(parent).map { pair in
+            let number = pair.old!.oldNumber!
+            let line = DiffLine(kind: .context, text: old[number - 1], oldNumber: number, newNumber: number)
+            return DiffPair(old: line, new: line)
+        }
+        view.search(query: "")
+        view.contexts.load = { _, _ in ExpandedContext(rows: [.imports(childPairs)]) }
+        let parentInset = view.table.rect(ofRow: parentRow).minY - view.scroll.documentVisibleRect.minY
+        view.click(row: parentRow, point: .zero, shift: false)
+        try await wait { view.contextTitle(file: 0, section: parent) == "Hide unchanged lines" && !view.isLayoutPending }
+        XCTAssertEqual(view.table.rect(ofRow: try contextRow(view, section: parent.id)).minY -
+                       view.scroll.documentVisibleRect.minY, parentInset, accuracy: 1)
+        let childRow = try contextRow(view, section: parent.id) + 1
+        guard case .imports = view.rows[childRow].content else { return XCTFail("The parent must reveal a child import control") }
+        XCTAssertFalse(view.rows.contains { $0.line(on: .old)?.oldNumber == 23 })
+        let childInset = view.table.rect(ofRow: childRow).minY - view.scroll.documentVisibleRect.minY
+        for opened in [true, false] {
+            view.click(row: childRow, point: .zero, shift: false)
+            try await wait { !view.isLayoutPending }
+            XCTAssertEqual(view.rows.contains { $0.line(on: .old)?.oldNumber == 23 }, opened)
+            XCTAssertEqual(view.table.rect(ofRow: childRow).minY - view.scroll.documentVisibleRect.minY,
+                           childInset, accuracy: 1)
+        }
         view.setComments([ReviewComment(path: file.path, side: .old, startLine: 23, endLine: 23,
                                         text: "Omitted import note", fingerprint: file.fingerprint)])
         for layout in [DiffLayout.split, .unified] {
@@ -310,12 +342,17 @@ final class ContextSectionsTests: XCTestCase {
         XCTAssertEqual(rich.old[23]?.string, "    \"module20\"")
         XCTAssertEqual(rich.new[23]?.string, "    \"module20\"")
         XCTAssertNil(rich.new[50], "Ordinary folded remainder must not enter highlight pages")
+        view.click(row: try contextRow(view, section: parent.id), point: .zero, shift: false)
+        try await wait { !view.isLayoutPending && !view.isSearchPending }
+        XCTAssertNil(view.currentSearchMatch)
+        XCTAssertFalse(view.rows.contains { $0.line(on: .old)?.oldNumber == 23 })
+        XCTAssertEqual(view.contextTitle(file: 0, section: parent), "Show unchanged lines")
         XCTAssertFalse(view.isReviewed(file))
         XCTAssertFalse(window.isVisible)
     }
 
     @MainActor
-    func testAutomaticHighlightPagesStayBoundedForThirtyThousandOmittedImports() async throws {
+    func testNestedImportHighlightPagesStayBoundedForLargeSection() async throws {
         _ = NSApplication.shared
         let old = (1...30_000).map { "import module\($0).Name" }
         var new = old
@@ -336,11 +373,18 @@ final class ContextSectionsTests: XCTestCase {
                                       newSource: new.joined(separator: "\n") + "\n", resolveContext: true)
             }.value
         }
+        view.contexts.load = { _, section in
+            await Task.detached { ExpandedContext(rows: [.imports(Self.pairs(section))]) }.value
+        }
         view.setFiles([file], presentations: [file.path: DiffPresentation.rows(for: file)])
         view.layoutSubtreeIfNeeded()
         try await wait { if case .ready = view.contexts.preparation(path: file.path) { return !view.isLayoutPending }; return false }
-        let importRow = try XCTUnwrap(view.rows.firstIndex { if case .imports = $0.content { return true }; return false })
-        for page in [0, 50, 117] {
+        XCTAssertTrue(view.contextPageLines(file: 0, page: 0).isEmpty)
+        let first = try XCTUnwrap(file.unchangedSections.first)
+        view.click(row: try contextRow(view, section: first.id), point: .zero, shift: false)
+        try await wait { view.contextTitle(file: 0, section: first) == "Hide unchanged lines" && !view.isLayoutPending }
+        let importRow = try contextRow(view, section: first.id) + 1
+        for page in [0, 25, 50] {
             let lines = view.contextPageLines(file: 0, page: page)
             XCTAssertFalse(lines.isEmpty)
             XCTAssertLessThanOrEqual(lines.count, SyntaxService.pageSize * 2)
@@ -349,7 +393,7 @@ final class ContextSectionsTests: XCTestCase {
         XCTAssertTrue(view.contextPageLines(file: 0, page: 200).isEmpty)
         view.click(row: importRow, point: .zero, shift: false)
         try await wait { !view.isLayoutPending }
-        XCTAssertEqual(view.rows.count, 30_003)
+        XCTAssertEqual(view.rows.filter { $0.line(on: .old)?.kind == .context }.count, 15_000)
         var available = 0
         view.table.enumerateAvailableRowViews { _, _ in available += 1 }
         XCTAssertLessThan(available, 150)
@@ -402,26 +446,26 @@ final class ContextSectionsTests: XCTestCase {
         state.load = { _, _ in throw GitError("Read failed; retry.") }
         state.toggle(file: file, section: section)
         try await wait { if case .failed = state.state(path: file.path, section: section.id) { return true }; return false }
-        state.load = { _, section in Self.pairs(section) }
+        state.load = { _, section in Self.content(section) }
         state.toggle(file: file, section: section)
         try await wait { if case .expanded = state.state(path: file.path, section: section.id) { return true }; return false }
         let tail = try XCTUnwrap(file.unchangedSections.last)
         var requests = 0
-        state.load = { _, _ in requests += 1; return [] }
+        state.load = { _, _ in requests += 1; return ExpandedContext(rows: []) }
         state.toggle(file: file, section: tail)
         try await wait { if case .empty = state.state(path: file.path, section: tail.id) { return true }; return false }
         state.toggle(file: file, section: tail)
         XCTAssertEqual(requests, 1)
         state.clear()
-        var pending: CheckedContinuation<[DiffPair], Never>?
+        var pending: CheckedContinuation<ExpandedContext, Never>?
         state.load = { _, _ in await withCheckedContinuation { pending = $0 } }
         state.toggle(file: file, section: section)
         try await wait { pending != nil }
         state.clear()
-        pending?.resume(returning: Self.pairs(section))
+        pending?.resume(returning: Self.content(section))
         try await Task.sleep(for: .milliseconds(20))
         XCTAssertNil(state.state(path: file.path, section: section.id))
-        XCTAssertTrue(state.expandedPairs.isEmpty)
+        XCTAssertTrue(state.expanded.isEmpty)
     }
 
     @MainActor
@@ -440,7 +484,7 @@ final class ContextSectionsTests: XCTestCase {
         view.softWrap = true
         view.expanded = [file.path]
         view.contexts.load = { _, section in
-            await Task.detached { Self.pairs(section, tailCount: 30_000) }.value
+            await Task.detached { Self.content(section, tailCount: 30_000) }.value
         }
         view.setFiles([file], presentations: [file.path: DiffPresentation.rows(for: file)])
         view.layoutSubtreeIfNeeded()
@@ -460,7 +504,7 @@ final class ContextSectionsTests: XCTestCase {
         XCTAssertLessThanOrEqual(view.contextPageLines(file: 0, page: 50).count, SyntaxService.pageSize * 2)
         XCTAssertEqual(view.sourceGutter(file: 0).numberWidth, SourceGutter.numberWidth(for: 30_021))
         view.setFiles([file], presentations: [file.path: DiffPresentation.rows(for: file)])
-        XCTAssertTrue(view.contexts.expandedPairs.isEmpty)
+        XCTAssertTrue(view.contexts.expanded.isEmpty)
         XCTAssertFalse(window.isVisible)
     }
 }

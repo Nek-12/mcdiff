@@ -8,7 +8,7 @@ final class RowPaintTests: XCTestCase {
     func testFileAndImportHeadersReachTheDiffLeadingEdge() throws {
         _ = NSApplication.shared
         let view = DiffViewport(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
-        let file = FileDiff(path: "source.ts", hunks: [DiffHunk(header: "", lines: [
+        let file = FileDiff(path: "source.ts", status: "A", hunks: [DiffHunk(header: "", lines: [
             DiffLine(kind: .addition, text: "import { one } from 'one';", oldNumber: nil, newNumber: 1),
             DiffLine(kind: .addition, text: "import { two } from 'two';", oldNumber: nil, newNumber: 2)
         ])], fingerprint: "imports")

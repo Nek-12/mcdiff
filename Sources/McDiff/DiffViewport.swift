@@ -6,7 +6,7 @@ enum CanvasContent {
     case file
     case hunk(String)
     case code(DiffPair)
-    case imports([DiffPair], Int)
+    case imports([DiffPair], ImportBlock)
     case context(UnchangedSection)
     case notice(String)
     case markdown
@@ -180,7 +180,7 @@ final class DiffViewport: NSView, NSTableViewDataSource, NSTableViewDelegate {
     private(set) var rows: [CanvasRow] = []
     private(set) var headerRows: [Int: Int] = [:]
     var expanded: Set<String> = []
-    var expandedImports: Set<String> = []
+    private var expandedImports: Set<ImportKey> = []
     var filters = ReviewFilters()
     var isReviewed: (FileDiff) -> Bool = { _ in false }
     var onReviewToggle: ((FileDiff, Bool) -> Void)?
@@ -411,7 +411,7 @@ final class DiffViewport: NSView, NSTableViewDataSource, NSTableViewDelegate {
         onSearchBusy?(true)
         let files = files, presentations = presentations, markdown = markdownContent, layout = diffLayout
         let sourcePaths = Set(files.filter { !rendersMarkdown($0) }.map(\.path))
-        let context = contexts.expandedPairs
+        let context = contexts.expanded
         let ignoringWhitespace = filters.whitespaceAndImports
         searchTask = Task { [weak self, searchEngine] in
             do {
@@ -575,6 +575,13 @@ final class DiffViewport: NSView, NSTableViewDataSource, NSTableViewDelegate {
             result += sourceRows(code, file: index)
             code.removeAll(keepingCapacity: true)
         }
+        func appendRun(_ pairs: [DiffPair], block: ImportBlock?) {
+            if let block {
+                result.append(CanvasRow(file: index, content: .imports(pairs, block)))
+                if !importsExpanded(path: file.path, block: block) { return }
+            }
+            result += sourceRows(pairs, file: index)
+        }
         let presented = presentations[file.path] ?? []
         for (block, presentation) in presented.enumerated() {
             switch presentation {
@@ -588,16 +595,13 @@ final class DiffViewport: NSView, NSTableViewDataSource, NSTableViewDelegate {
             case .context(let section):
                 flush()
                 result.append(CanvasRow(file: index, content: .context(section)))
-                if case .expanded(let pairs) = contexts.state(path: file.path, section: section.id) {
-                    result += sourceRows(pairs, file: index)
+                if case .expanded(let content) = contexts.state(path: file.path, section: section.id) {
+                    content.forEachRun { appendRun($0, block: $1) }
                 }
             case .code(let pair): code.append(pair)
             case .imports(let pairs):
                 flush()
-                result.append(CanvasRow(file: index, content: .imports(pairs, block)))
-                if expandedImports.contains(importKey(file.path, block)) {
-                    result += sourceRows(pairs, file: index)
-                }
+                appendRun(pairs, block: .diffRow(block))
             }
         }
         flush()
@@ -608,11 +612,10 @@ final class DiffViewport: NSView, NSTableViewDataSource, NSTableViewDelegate {
         guard let resolved else { redraw(); return }
         let visible = table.rows(in: scroll.documentVisibleRect).location
         let visibleRow = rows.indices.contains(visible) ? rows[visible] : nil
-        // An import fold may acquire omitted prefixes/suffixes or join another
-        // fold. Keep an already-expanded run open when its source overlaps.
+        // Keep open folds open when the resolved presentation changes their offsets.
         var openedOld = Set<Int>(), openedNew = Set<Int>()
         for (block, row) in (presentations[path] ?? []).enumerated() {
-            guard expandedImports.remove(importKey(path, block)) != nil, case .imports(let pairs) = row else { continue }
+            guard expandedImports.remove(importKey(path, .diffRow(block))) != nil, case .imports(let pairs) = row else { continue }
             openedOld.formUnion(pairs.compactMap { $0.old?.oldNumber })
             openedNew.formUnion(pairs.compactMap { $0.new?.newNumber })
         }
@@ -629,7 +632,7 @@ final class DiffViewport: NSView, NSTableViewDataSource, NSTableViewDelegate {
                     $0.old?.oldNumber.map(openedOld.contains) == true || $0.new?.newNumber.map(openedNew.contains) == true
                 }
             }
-            if keepOpen { expandedImports.insert(importKey(path, block)) }
+            if keepOpen { expandedImports.insert(importKey(path, .diffRow(block))) }
         }
         presentations[path] = resolved
         updateContextLayout(file: file, visibleSource: true)
@@ -662,8 +665,8 @@ final class DiffViewport: NSView, NSTableViewDataSource, NSTableViewDelegate {
             default: return maximum
             }
         }
-        let maximum = (contexts.expandedPairs[path] ?? [:]).values.reduce(originalMaximum) {
-            max($0, $1.last?.old?.oldNumber ?? 0, $1.last?.new?.newNumber ?? 0)
+        let maximum = (contexts.expanded[path] ?? [:]).values.reduce(originalMaximum) {
+            max($0, $1.pairs.last?.old?.oldNumber ?? 0, $1.pairs.last?.new?.newNumber ?? 0)
         }
         numberWidths[file] = SourceGutter.numberWidth(for: maximum)
         replaceFileRows(at: file, preserving: anchor, visibleSource: visibleSource)
@@ -1234,8 +1237,12 @@ final class DiffViewport: NSView, NSTableViewDataSource, NSTableViewDelegate {
             self.layoutTask = nil
         }
     }
-    private func importKey(_ path: String, _ block: Int) -> String { "\(path):\(block)" }
-    func importsExpanded(path: String, block: Int) -> Bool { expandedImports.contains(importKey(path, block)) }
+    private struct ImportKey: Hashable {
+        let path: String
+        let block: ImportBlock
+    }
+    private func importKey(_ path: String, _ block: ImportBlock) -> ImportKey { ImportKey(path: path, block: block) }
+    func importsExpanded(path: String, block: ImportBlock) -> Bool { expandedImports.contains(importKey(path, block)) }
     func contextPageLines(file: Int, page: Int) -> [DiffLine] {
         let path = files[file].path
         return contexts.pageLines(path: path, page: page, presentation: presentations[path] ?? [])
@@ -1250,8 +1257,8 @@ final class DiffViewport: NSView, NSTableViewDataSource, NSTableViewDelegate {
         let side = textSelection?.side ?? selection?.side
         guard let fileIndex, let side, files.indices.contains(fileIndex) else { return nil }
         let file = files[fileIndex]
-        let context = (contexts.expandedPairs[file.path] ?? [:]).values.flatMap { pairs in
-            pairs.compactMap { side == .old ? $0.old : $0.new }
+        let context = (contexts.expanded[file.path] ?? [:]).values.flatMap { content in
+            content.pairs.compactMap { side == .old ? $0.old : $0.new }
         }
         let presented = (presentations[file.path] ?? []).flatMap { row -> [DiffLine] in
             switch row {
@@ -1629,13 +1636,23 @@ final class DiffCell: NSView {
         case .hunk:
             draw("···", at: NSPoint(x: 34, y: -1), font: .systemFont(ofSize: 12), color: .tertiaryLabelColor)
         case .imports(let pairs, let block):
+            let inset: CGFloat
+            let changed: Int
+            switch block {
+            case .diffRow:
+                inset = 0
+                changed = pairs.count { $0.old?.kind == .deletion || $0.new?.kind == .addition }
+            case .contextLine:
+                inset = 16
+                changed = 0
+            }
             NSColor.separatorColor.withAlphaComponent(0.08).setFill()
-            NSBezierPath(roundedRect: NSRect(x: 0, y: 2, width: max(0, width - 12), height: bounds.height - 4), xRadius: 5, yRadius: 5).fill()
+            NSBezierPath(roundedRect: NSRect(x: inset, y: 2, width: max(0, width - 12 - inset), height: bounds.height - 4),
+                         xRadius: 5, yRadius: 5).fill()
             let open = owner.importsExpanded(path: file.path, block: block)
-            Icons.draw(open ? .chevronDown : .chevronRight, in: NSRect(x: 7, y: 8, width: 12, height: 12))
-            let changed = pairs.filter { $0.old?.kind == .deletion || $0.new?.kind == .addition }.count
+            Icons.draw(open ? .chevronDown : .chevronRight, in: NSRect(x: 7 + inset, y: 8, width: 12, height: 12))
             draw("Imports · \(pairs.count) lines\(changed > 0 ? " · \(changed) changed" : "")",
-                 at: NSPoint(x: 28, y: 8), font: .systemFont(ofSize: 11), color: .secondaryLabelColor)
+                 at: NSPoint(x: 28 + inset, y: 8), font: .systemFont(ofSize: 11), color: .secondaryLabelColor)
         case .context(let section):
             let state = owner.contexts.state(path: file.path, section: section.id)
             let icon: Icons.Symbol

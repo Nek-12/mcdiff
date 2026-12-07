@@ -1,22 +1,20 @@
 import Foundation
 
-/// Full-source lexical context shared by import folding and ignore classification.
-/// Ambiguous syntax still permits import folding, but never whitespace auto-review.
+/// Full-source lexical context for whitespace comparison.
+/// Ambiguous literals leave whitespace changes reviewable.
 struct SourceLexing {
     let lines: [String]
-    let importSafe: [Bool]
     let normalized: [String]?
 
     init(_ source: String, ext: String) {
         lines = source.components(separatedBy: "\n")
-        var safeLines: [Bool] = [], normalizedLines: [String] = []
+        var normalizedLines: [String] = []
         var delimiter: String?, quote: Character?
         var blockDepth = 0, escaped = false, certain = true, rawDelimiter = false
-        var safeForImports = true, braceInterpolation = false
+        var braceInterpolation = false
         let python = ["py", "pyi"].contains(ext)
         let javascript = ["js", "jsx", "ts", "tsx", "mjs", "cjs"].contains(ext)
         for (lineIndex, text) in lines.enumerated() {
-            var safe = delimiter == nil && quote == nil
             var output = "", index = text.startIndex
             func ambiguousInterpolation(_ rest: Substring, opening: Int, closing: Character) -> Bool {
                 let expression = rest.dropFirst(opening).prefix { $0 != closing }
@@ -37,16 +35,15 @@ struct SourceLexing {
             while index < text.endIndex {
                 let rest = text[index...], character = text[index]
                 if let active = delimiter {
-                    safe = false
                     let comment = active == "*/"
                     if ((active == "`" && javascript) || (rawDelimiter && ["kt", "kts"].contains(ext))) &&
                         rest.hasPrefix("${") && !escaped &&
                         ambiguousInterpolation(rest, opening: 2, closing: "}") {
-                        certain = false; safeForImports = false
+                        certain = false
                     }
                     if braceInterpolation && character == "{" &&
                         ambiguousInterpolation(rest, opening: 1, closing: "}") {
-                        certain = false; safeForImports = false
+                        certain = false
                     }
                     if comment && rest.hasPrefix("/*") {
                         blockDepth += 1
@@ -64,27 +61,25 @@ struct SourceLexing {
                 } else if let active = quote {
                     if ["kt", "kts"].contains(ext) && rest.hasPrefix("${") && !escaped &&
                         ambiguousInterpolation(rest, opening: 2, closing: "}") {
-                        certain = false; safeForImports = false
+                        certain = false
                     }
                     if ext == "swift" && rest.hasPrefix("\\(") && !escaped &&
                         ambiguousInterpolation(rest, opening: 2, closing: ")") {
-                        certain = false; safeForImports = false
+                        certain = false
                     }
                     if braceInterpolation && character == "{" &&
                         ambiguousInterpolation(rest, opening: 1, closing: "}") {
-                        certain = false; safeForImports = false
+                        certain = false
                     }
                     if character == active && !escaped { quote = nil }
                     escaped = character == "\\" && !escaped
                     advance(1, preserving: true)
                 } else if (rest.hasPrefix("//") && !python) || (python && character == "#") {
-                    safe = false
                     advance(rest.count, preserving: false)
                 } else if rest.hasPrefix("/*") && !python {
-                    safe = false; delimiter = "*/"; blockDepth = 1
+                    delimiter = "*/"; blockDepth = 1
                     advance(2, preserving: false)
                 } else if rest.hasPrefix("\"\"\"") || (python && rest.hasPrefix("'''")) || character == "`" {
-                    safe = false
                     delimiter = character == "`" ? "`" : String(repeating: character, count: 3)
                     rawDelimiter = ["kt", "kts"].contains(ext)
                     braceInterpolation = (python && pythonStringPrefix()) ||
@@ -95,14 +90,12 @@ struct SourceLexing {
                     let opening = String(rest.prefix { $0 != "\"" }) + "\""
                     delimiter = "\"" + String(opening.dropFirst().dropLast())
                     rawDelimiter = true
-                    safe = false
                     advance(opening.count, preserving: true)
                 } else if ["c", "h", "cpp", "hpp"].contains(ext) && rest.hasPrefix("R\""),
                           let openingRange = rest.range(of: #"^R"[^\s()\\]{0,16}\("#, options: .regularExpression) {
                     let opening = String(rest[openingRange])
                     delimiter = ")" + String(opening.dropFirst(2).dropLast()) + "\""
                     rawDelimiter = true
-                    safe = false
                     advance(opening.count, preserving: true)
                 } else {
                     // Regex/JSX and Swift/C# raw strings need richer
@@ -129,15 +122,12 @@ struct SourceLexing {
                     advance(1, preserving: quote != nil)
                 }
             }
-            if quote != nil { safe = false }
             if lineIndex < lines.count - 1 && (quote != nil || (delimiter != nil && delimiter != "*/")) {
                 output.append("\n")
             }
             escaped = false
-            safeLines.append(safe && safeForImports)
             normalizedLines.append(output)
         }
-        importSafe = safeLines
         normalized = certain && delimiter == nil && quote == nil ? normalizedLines : nil
     }
 }

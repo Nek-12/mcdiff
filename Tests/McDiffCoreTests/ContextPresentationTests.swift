@@ -29,7 +29,7 @@ final class ContextPresentationTests: XCTestCase {
         rows.compactMap { if case .code(let pair) = $0 { return pair }; return nil }
     }
 
-    func testPackageDeclarationJoinsImportsAcrossOmittedContext() throws {
+    func testPackageDeclarationCannotPullImportsOutOfAnOmittedSection() {
         for (ext, package, changedPackage, imported) in [
             ("go", "package sample", "package changed", "import \"fmt\""),
             ("kt", "package sample.app", "package changed.app", "import sample.Type"),
@@ -41,13 +41,11 @@ final class ContextPresentationTests: XCTestCase {
             new[0] = changedPackage
             let file = file(path: "source.\(ext)", old: old, new: new, ranges: [0..<1])
             let rows = resolve(file, old: old, new: new)
-            let folded = try XCTUnwrap(imports(rows).first, ext)
             XCTAssertEqual(imports(rows).count, 1, ext)
-            XCTAssertEqual(folded.compactMap { $0.old?.text }, Array(old.prefix(4)), ext)
-            XCTAssertEqual(folded.compactMap { $0.new?.text }, Array(new.prefix(4)), ext)
-            XCTAssertEqual(folded.first?.old?.kind, .deletion, ext)
-            XCTAssertEqual(folded.first?.new?.kind, .addition, ext)
-            XCTAssertEqual(code(rows).compactMap { $0.new?.text }, ["", "code"], ext)
+            XCTAssertEqual(imports(rows).first?.compactMap { $0.old?.text }, [package], ext)
+            XCTAssertEqual(imports(rows).first?.compactMap { $0.new?.text }, [changedPackage], ext)
+            XCTAssertEqual(sections(rows), file.unchangedSections, ext)
+            XCTAssertTrue(code(rows).isEmpty, ext)
         }
     }
 
@@ -84,15 +82,15 @@ final class ContextPresentationTests: XCTestCase {
     }
 
     func testCommentsSeparatePackageAndImportFolds() {
-        let old = ["package sample", "", "// Why this dependency exists", "", "import sample.Type", "", "code"]
+        let old = ["package sample", "", "// Why this dependency exists", "", "import sample.Type", "", "fun run() {}"]
         var new = old
-        new[6] = "changed code"
-        let file = file(path: "source.kt", old: old, new: new, ranges: [6..<7])
+        new[6] = "fun changed() {}"
+        let file = file(path: "source.kt", old: old, new: new, ranges: [0..<7])
         let rows = resolve(file, old: old, new: new)
         XCTAssertEqual(imports(rows).map { $0.compactMap { $0.new?.text } },
                        [["package sample"], ["import sample.Type"]])
         XCTAssertEqual(code(rows).compactMap { $0.new?.text },
-                       ["", "// Why this dependency exists", "", "", "changed code"])
+                       ["", "// Why this dependency exists", "", "", "fun changed() {}"])
     }
 
     func testFiveLineThresholdAtBeginningBetweenHunksAndAtEOF() {
@@ -117,7 +115,7 @@ final class ContextPresentationTests: XCTestCase {
         }
     }
 
-    func testGoImportsAbsorbOmittedPrefixMiddleAndSuffixIntoOneFold() throws {
+    func testGoImportsRecognizedWithinEachHunkLeaveAllOmittedSectionsIntact() {
         let old = ["package sample", "", "import ("] + (1...40).map { "\t\"module\($0)\"" } +
             [")", "", "func changed() {}"] + (1...12).map { "// ordinary \($0)" }
         var new = old
@@ -125,12 +123,11 @@ final class ContextPresentationTests: XCTestCase {
         new[30] = "\t\"replacement28\""
         let file = file(path: "source.go", old: old, new: new, ranges: [9..<16, 27..<34])
         let rows = resolve(file, old: old, new: new)
-        let folded = try XCTUnwrap(imports(rows).first)
-        XCTAssertEqual(imports(rows).count, 1)
-        XCTAssertEqual(folded.compactMap { $0.old?.oldNumber }, Array(1...44))
-        XCTAssertEqual(folded.compactMap { $0.new?.newNumber }, Array(1...44))
-        XCTAssertEqual(folded.filter { $0.old?.kind == .deletion }.count, 2)
-        XCTAssertEqual(sections(rows).map(\.oldStart), [44])
+        let folds = imports(rows)
+        XCTAssertEqual(folds.map { $0.compactMap { $0.old?.oldNumber } }, [Array(10...16), Array(28...34)])
+        XCTAssertEqual(folds.map { $0.compactMap { $0.new?.newNumber } }, [Array(10...16), Array(28...34)])
+        XCTAssertEqual(folds.flatMap { $0 }.filter { $0.old?.kind == .deletion }.count, 2)
+        XCTAssertEqual(sections(rows), file.unchangedSections)
         XCTAssertTrue(code(rows).isEmpty)
     }
 
@@ -140,25 +137,25 @@ final class ContextPresentationTests: XCTestCase {
         var new = old
         new[1] = "import first.Changed"
         new[11] = "import third.Changed"
-        let file = file(path: "source.kt", old: old, new: new, ranges: [1..<2, 11..<12])
+        let file = file(path: "source.kt", old: old, new: new, ranges: [0..<old.count])
         let rows = resolve(file, old: old, new: new)
         XCTAssertEqual(imports(rows).map { $0.compactMap { $0.new?.newNumber } }, [Array(2...10), [12]])
         XCTAssertEqual(code(rows).compactMap { $0.new?.newNumber }, [1, 11, 13, 14])
         XCTAssertTrue(sections(rows).isEmpty)
     }
 
-    func testOrdinaryGapCanHaveIndependentControlsOnBothSidesOfAnImportRun() {
-        let old = ["changed"] + (1...8).map { "// before \($0)" } +
-            ["import first.One", "import second.Two"] + (1...8).map { "// after \($0)" } + ["changed again"]
+    func testOrdinaryGapOwnsBothSidesOfAnImportRun() {
+        let old = ["// changed"] + (1...8).map { "// before \($0)" } +
+            ["import first.One", "import second.Two"] + (1...8).map { "// after \($0)" } + ["fun run() {}"]
         var new = old
-        new[0] = "new"
-        new[19] = "new again"
+        new[0] = "// new"
+        new[19] = "fun another() {}"
         let file = file(path: "source.kt", old: old, new: new, ranges: [0..<1, 19..<20])
         let rows = resolve(file, old: old, new: new)
-        XCTAssertEqual(sections(rows).map(\.oldStart), [1, 11])
-        XCTAssertEqual(sections(rows).map(\.count), [8, 8])
-        XCTAssertEqual(Set(sections(rows).map(\.id)).count, 2)
-        XCTAssertEqual(imports(rows).map { $0.compactMap { $0.new?.newNumber } }, [[10, 11]])
+        XCTAssertEqual(sections(rows).map(\.oldStart), [1])
+        XCTAssertEqual(sections(rows).map(\.count), [18])
+        XCTAssertTrue(imports(rows).isEmpty)
+        XCTAssertEqual(code(rows).compactMap { $0.new?.newNumber }, [1, 20])
     }
 
     func testUnresolvedAndResolvedQuotedFragmentsNeverBecomeImportFolds() {

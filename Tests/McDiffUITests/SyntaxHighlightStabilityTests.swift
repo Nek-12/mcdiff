@@ -147,10 +147,10 @@ final class SyntaxHighlightStabilityTests: XCTestCase {
         let changedColor = try XCTUnwrap(view.richText(file: changed, side: .new, line: 21))
         let section = try XCTUnwrap(changed.unchangedSections.first)
         view.contexts.load = { _, section in
-            (1...(section.count ?? 0)).map { number in
+            ExpandedContext(rows: (1...(section.count ?? 0)).map { number in
                 let line = DiffLine(kind: .context, text: "let context\(number) = true", oldNumber: number, newNumber: number)
-                return DiffPair(old: line, new: line)
-            }
+                return .code(DiffPair(old: line, new: line))
+            })
         }
         var transitions = 0
         let update = view.contexts.onChange
