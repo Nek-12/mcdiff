@@ -850,7 +850,7 @@ final class ReviewWindowController: NSWindowController, NSTableViewDataSource, N
         if text != nil {
             handleFinishAction(.copy, text: text, pasteboard: pasteboard, snapshot: snapshot, store: store)
         } else {
-            sheet.render(message: "No comments posted, looks good to me.")
+            sheet.render(message: "No comments posted. LGTM🤌🏻")
         }
         updateActions()
         return sheet

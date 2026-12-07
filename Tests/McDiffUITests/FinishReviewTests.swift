@@ -144,7 +144,7 @@ final class FinishReviewTests: XCTestCase {
         let finishedButtons = descendants(finishedContent).compactMap { $0 as? NSButton }
         let finishedLabels = descendants(finishedContent).compactMap { $0 as? NSTextField }
         XCTAssertEqual(Set(finishedButtons.map(\.title)), ["Reset", "Cancel", "Finish & archive"])
-        XCTAssertTrue(finishedLabels.contains { $0.stringValue == "No comments posted, looks good to me." })
+        XCTAssertTrue(finishedLabels.contains { $0.stringValue == "No comments posted. LGTM🤌🏻" })
         finished.copyAgain()
         XCTAssertEqual(pasteboard.changeCount, clipboardChangeCount)
         let savedArchives = storage.appendingPathComponent("saved-archives")
