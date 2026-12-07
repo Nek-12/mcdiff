@@ -843,19 +843,24 @@ final class ReviewWindowController: NSWindowController, NSTableViewDataSource, N
         guard screen == .review, !busy, let snapshot, let store, let window,
               window.attachedSheet == nil, settleDraft() else { return nil }
         let text = ReviewExport.markdown(snapshot: snapshot, progress: progress)
-        let sheet = FinishReviewSheet { [weak self] action in
+        let sheet = FinishReviewSheet(hasReport: text != nil) { [weak self] action in
             self?.handleFinishAction(action, text: text, pasteboard: pasteboard, snapshot: snapshot, store: store)
         }
         finishSheet = sheet
-        handleFinishAction(.copy, text: text, pasteboard: pasteboard, snapshot: snapshot, store: store)
+        if text != nil {
+            handleFinishAction(.copy, text: text, pasteboard: pasteboard, snapshot: snapshot, store: store)
+        } else {
+            sheet.render(message: "No comments posted, looks good to me.")
+        }
         updateActions()
         return sheet
     }
-    private func handleFinishAction(_ action: FinishReviewSheet.Action, text: String, pasteboard: NSPasteboard,
+    private func handleFinishAction(_ action: FinishReviewSheet.Action, text: String?, pasteboard: NSPasteboard,
                                     snapshot: ReviewSnapshot, store: ReviewStore) {
         guard let sheet = finishSheet, finishTask == nil, sheet.window?.attachedSheet == nil else { return }
         switch action {
         case .copy:
+            guard let text else { return }
             do {
                 try ReviewOutput.copy(text: text, pasteboard: pasteboard)
                 sheet.render(message: "Review copied to clipboard.")
@@ -863,7 +868,7 @@ final class ReviewWindowController: NSWindowController, NSTableViewDataSource, N
         case .cancel:
             closeFinishSheet(.cancelled)
         case .export:
-            guard let window = sheet.window else { return }
+            guard let text, let window = sheet.window else { return }
             let panel = NSSavePanel()
             panel.nameFieldStringValue = "review.md"
             panel.allowedContentTypes = [.plainText]
