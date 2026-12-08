@@ -256,29 +256,38 @@ final class ReviewStoreTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: directory.appendingPathComponent("preferences.json"), encoding: .utf8), "invalid json")
     }
 
-    func testExportPreservesStaleAndMissingFileComments() {
+    func testExportPreservesStaleAndMissingFileComments() throws {
         let snapshot = ReviewSnapshot(request: .init(repository: "/repo", base: "main"),
                                       identity: "review", title: "main → Working tree", baseRevision: "abc",
                                       targetRevision: nil, files: [])
         let progress = ReviewProgress(comments: [.init(path: "gone.swift", side: .old, startLine: 3, endLine: 6,
                                                        text: "Keep my feedback", fingerprint: "old")])
-        let markdown = ReviewExport.markdown(snapshot: snapshot, progress: progress)
+        let markdown = try XCTUnwrap(ReviewExport.markdown(snapshot: snapshot, progress: progress))
         XCTAssertTrue(markdown.contains("main → Working tree"))
-        XCTAssertTrue(markdown.contains("Repository: /repo"))
-        XCTAssertTrue(markdown.contains("Comparison: abc → Working tree"))
+        XCTAssertTrue(markdown.contains("Repo: /repo. Compared abc → Working tree"))
         XCTAssertTrue(markdown.contains("gone.swift · old · 3-6 (stale location)"))
         XCTAssertTrue(markdown.contains("Keep my feedback"))
         XCTAssertFalse(markdown.contains("```"))
     }
 
-    func testPullRequestExportIncludesSourceAndResolvedComparison() {
+    func testExportWithoutCommentsHasNoReport() {
+        let snapshot = ReviewSnapshot(request: .init(repository: "/repo", base: "main"),
+                                      identity: "review", title: "main → Working tree", baseRevision: "abc",
+                                      targetRevision: nil, files: [])
+        XCTAssertNil(ReviewExport.markdown(snapshot: snapshot, progress: .init(reviewed: ["file.swift": "abc"])))
+    }
+
+    func testPullRequestExportIncludesSourceAndResolvedComparison() throws {
         let request = ComparisonRequest(repository: "/checkout", base: "base", target: "head",
                                         pullRequestURL: "https://github.com/owner/repo/pull/7")
         let snapshot = ReviewSnapshot(request: request, identity: "pr", title: "owner/repo #7",
                                       baseRevision: "resolved-base", targetRevision: "resolved-head", files: [])
-        let markdown = ReviewExport.markdown(snapshot: snapshot, progress: .init())
-        XCTAssertTrue(markdown.contains("# Review: owner/repo #7"))
-        XCTAssertTrue(markdown.contains("Comparison: resolved-base → resolved-head"))
-        XCTAssertTrue(markdown.contains("Pull request: https://github.com/owner/repo/pull/7"))
+        let progress = ReviewProgress(comments: [.init(path: "file.swift", side: .new, startLine: 1, endLine: 1,
+                                                       text: "Review feedback", fingerprint: "head")])
+        let markdown = try XCTUnwrap(ReviewExport.markdown(snapshot: snapshot, progress: progress))
+        XCTAssertTrue(markdown.contains("# Human Review of owner/repo #7"))
+        XCTAssertTrue(markdown.contains("Compared resolved-base → resolved-head"))
+        XCTAssertTrue(markdown.contains("PR: https://github.com/owner/repo/pull/7"))
+        XCTAssertTrue(markdown.contains("## file.swift · 1 (stale location)\n\nReview feedback"))
     }
 }

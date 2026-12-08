@@ -48,7 +48,7 @@ final class FinishReviewTests: XCTestCase {
     func testFinishDialogRendersBusyAndFailureStatesWithoutPerformingWork() throws {
         _ = NSApplication.shared
         var actions: [FinishReviewSheet.Action] = []
-        let sheet = FinishReviewSheet { actions.append($0) }
+        let sheet = FinishReviewSheet(hasReport: true) { actions.append($0) }
         let content = try XCTUnwrap(sheet.window?.contentView)
         let buttons = descendants(content).compactMap { $0 as? NSButton }
         let labels = descendants(content).compactMap { $0 as? NSTextField }
@@ -137,9 +137,31 @@ final class FinishReviewTests: XCTestCase {
 
         resetView.onReviewToggle?(file, true)
         XCTAssertTrue(resetView.isReviewed(file))
+        let clipboardText = try XCTUnwrap(pasteboard.string(forType: .string))
+        let clipboardChangeCount = pasteboard.changeCount
         let finished = try XCTUnwrap(controller.prepareFinishReview(pasteboard: pasteboard))
+        let finishedContent = try XCTUnwrap(finished.window?.contentView)
+        let finishedButtons = descendants(finishedContent).compactMap { $0 as? NSButton }
+        let finishedLabels = descendants(finishedContent).compactMap { $0 as? NSTextField }
+        XCTAssertEqual(Set(finishedButtons.map(\.title)), ["Reset", "Cancel", "Finish & archive"])
+        XCTAssertTrue(finishedLabels.contains { $0.stringValue == "No comments posted. LGTM🤌🏻" })
+        finished.copyAgain()
+        XCTAssertEqual(pasteboard.changeCount, clipboardChangeCount)
+        let savedArchives = storage.appendingPathComponent("saved-archives")
+        try FileManager.default.moveItem(at: blocker, to: savedArchives)
+        try Data("blocking archive directory".utf8).write(to: blocker)
+        finished.finish()
+        XCTAssertTrue(finishedButtons.allSatisfy { !$0.isEnabled })
+        try await waitFor { finishedLabels.contains { $0.stringValue.contains("Could not archive") } }
+        XCTAssertTrue(finishedButtons.allSatisfy(\.isEnabled))
+        finished.copyAgain()
+        XCTAssertEqual(pasteboard.changeCount, clipboardChangeCount)
+        try FileManager.default.removeItem(at: blocker)
+        try FileManager.default.moveItem(at: savedArchives, to: blocker)
         finished.finish()
         try await waitFor { controller.screen == .home }
+        XCTAssertEqual(pasteboard.changeCount, clipboardChangeCount)
+        XCTAssertEqual(pasteboard.string(forType: .string), clipboardText)
         XCTAssertNil(controller.home.resumeTitle)
         XCTAssertTrue(try store.loadProgress(identity: snapshot.identity).comments.isEmpty)
         XCTAssertEqual(try store.loadProgress(identity: snapshot.identity).reviewed, [file.path: file.fingerprint])

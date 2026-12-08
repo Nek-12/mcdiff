@@ -127,17 +127,24 @@ public final class ReviewStore: @unchecked Sendable {
 }
 
 public enum ReviewExport {
-    public static func markdown(snapshot: ReviewSnapshot, progress: ReviewProgress) -> String {
-        var header = "# Review: \(snapshot.title)\n\nRepository: \(snapshot.request.repository)\n" +
-            "Comparison: \(snapshot.baseRevision) → \(snapshot.targetRevision ?? "Working tree")"
-        if let url = snapshot.request.pullRequestURL { header += "\nPull request: \(url)" }
+    public static func markdown(snapshot: ReviewSnapshot, progress: ReviewProgress) -> String? {
+        guard !progress.comments.isEmpty else { return nil }
+        var header = "# Human Review of \(snapshot.title)\n\nRepo: \(snapshot.request.repository). " +
+            "Compared \(snapshot.baseRevision) → \(snapshot.targetRevision ?? "Working tree")"
+        if let url = snapshot.request.pullRequestURL { header += "\nPR: \(url)" }
         var sections = [header]
         let fingerprints = Dictionary(uniqueKeysWithValues: snapshot.files.map { ($0.path, $0.fingerprint) })
         for comment in progress.comments {
             let range = comment.startLine == comment.endLine ? "\(comment.startLine)" : "\(comment.startLine)-\(comment.endLine)"
             let stale = fingerprints[comment.path] == comment.fingerprint ? "" : " (stale location)"
-            sections.append("## \(comment.path) · \(comment.side.rawValue) · \(range)\(stale)\n\n\(comment.text)")
+            let side = comment.side == .old ? "old · " : ""
+            sections.append("## \(comment.path) · \(side)\(range)\(stale)\n\n\(comment.text)")
         }
+        sections.append("""
+        --- End of Review ---
+
+        Answer each question and apply the reviewer’s requested corrections. Where no direct solution is evident, propose one. For bugs, address the root cause unless the reviewer asks otherwise.
+        """)
         return sections.joined(separator: "\n\n") + "\n"
     }
 }

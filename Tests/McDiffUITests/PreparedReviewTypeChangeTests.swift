@@ -53,6 +53,7 @@ final class PreparedReviewTypeChangeTests: XCTestCase {
         XCTAssertEqual(changed.snapshot.identity, prepared.snapshot.identity)
         XCTAssertEqual(changed.progress.comments, [comment])
         XCTAssertNotEqual(changed.progress.reviewed[path], changedFile.fingerprint)
-        XCTAssertTrue(ReviewExport.markdown(snapshot: changed.snapshot, progress: changed.progress).contains("(stale location)"))
+        let report = try XCTUnwrap(ReviewExport.markdown(snapshot: changed.snapshot, progress: changed.progress))
+        XCTAssertTrue(report.contains("(stale location)"))
     }
 }
