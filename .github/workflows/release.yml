@@ -50,6 +50,9 @@ jobs:
         run: |
           bash scripts/build-app.sh --arch universal
           bash scripts/package-release.sh dist/McDiff.app dist/release
+          image="McDiff-${{ steps.version.outputs.version }}-macos-universal.dmg"
+          bash scripts/package-dmg.sh dist/McDiff.app "dist/release/$image"
+          (cd dist/release && shasum -a 256 "$image" >> SHA256SUMS)
           bash scripts/test-release.sh
       - name: Prepare personal Homebrew tap
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -86,9 +89,9 @@ jobs:
             }
           # No tag or release is created until all tests and packaging pass.
           gh release create "v$VERSION" \
-            "dist/release/McDiff-$VERSION-macos-universal.zip" dist/release/SHA256SUMS \
+            "dist/release/McDiff-$VERSION-macos-universal."{dmg,zip} dist/release/SHA256SUMS \
             --target "$(git rev-parse HEAD)" --title "McDiff $VERSION" \
-            --notes "Universal app for macOS 26 and later. Download the ZIP or install with Homebrew; see README for instructions." \
+            --notes "Open the DMG and drag McDiff into Applications. Also available as a ZIP or via Homebrew. Requires macOS 26 or later." \
             --draft || {
               echo "Release creation failed. Check the GitHub error above and resolve any incomplete draft or tag before dispatching a fresh release." >&2
               exit 1
@@ -135,7 +138,7 @@ jobs:
           VERSION: ${{ needs.release.outputs.version }}
         run: |
           gh release download "v$VERSION" --dir dist/release \
-            --pattern "McDiff-$VERSION-macos-universal.zip" --pattern SHA256SUMS
+            --pattern "McDiff-$VERSION-macos-universal.*" --pattern SHA256SUMS
           (cd dist/release && shasum -a 256 -c SHA256SUMS)
           ruby scripts/update-tap.rb "dist/release/McDiff-$VERSION-macos-universal.zip" homebrew-tap
           ruby -c homebrew-tap/Casks/mcdiff.rb
