@@ -141,6 +141,15 @@ public struct FileDiff: Identifiable, Sendable {
 }
 
 public struct ComparisonRequest: Codable, Equatable, Sendable {
+    public static func displayRef(_ value: String) -> String {
+        [40, 64].contains(value.count) && value.allSatisfy { $0.isASCII && $0.isHexDigit }
+            ? String(value.prefix(8)) : value
+    }
+
+    public var displayRange: String {
+        "\(Self.displayRef(base)) → \(target.map(Self.displayRef) ?? "Working tree")"
+    }
+
     public let repository: String
     public let base: String
     /// nil means the live worktree; a value means an explicit revision comparison.

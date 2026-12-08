@@ -920,11 +920,7 @@ final class ReviewWindowController: NSWindowController, NSTableViewDataSource, N
             return "Search PR #\(pr.number) \(snapshot.request.pullRequestTitle ?? pr.repositoryKey)"
         }
         let repository = URL(fileURLWithPath: snapshot.request.repository).lastPathComponent
-        func shortRef(_ value: String) -> String {
-            [40, 64].contains(value.count) && value.allSatisfy { $0.isASCII && $0.isHexDigit }
-                ? String(value.prefix(8)) : value
-        }
-        return "Search \(repository): \(shortRef(snapshot.request.base)) → \(snapshot.request.target.map(shortRef) ?? "Working tree")"
+        return "Search \(repository): \(snapshot.request.displayRange)"
     }
     private func resetCompletedReview() {
         let currentFile = focused
