@@ -105,27 +105,27 @@ public struct GitRepository: Sendable {
                                      newSource: sources.newSource, resolveContext: true)
     }
 
-    public func unchangedLines(snapshot: ReviewSnapshot, file: FileDiff, section: UnchangedSection) throws -> [DiffPair] {
-        // Presentation may split an omitted section around imports. Only allow
-        // subranges of a genuine omission, with the original old/new offset.
-        guard let parent = file.unchangedSections.first(where: { $0.beforeHunkIndex == section.beforeHunkIndex }),
-              section.oldStart >= parent.oldStart,
-              section.newStart >= parent.newStart,
-              section.oldStart - parent.oldStart == section.newStart - parent.newStart,
-              section.count.map({ $0 >= 0 }) ?? true else {
+    public func unchangedPresentation(snapshot: ReviewSnapshot, file: FileDiff, section: UnchangedSection) throws -> [PresentedRow] {
+        guard file.unchangedSections.contains(section) else {
             throw GitError("This unchanged section is not part of the loaded review. Refresh the comparison.")
         }
         let sources = try validatedContextSources(snapshot: snapshot, file: file)
-        let end = parent.count.map { parent.oldStart + $0 } ?? sources.old.count
-        guard section.oldStart <= end else { throw GitError("Invalid unchanged section range. Refresh the comparison.") }
-        let count = section.count ?? (end - section.oldStart)
-        guard count <= end - section.oldStart else { throw GitError("Invalid unchanged section range. Refresh the comparison.") }
-        return (0..<count).map { offset in
+        guard section.oldStart <= sources.old.count,
+              section.count.map({ $0 <= sources.old.count - section.oldStart }) ?? true else {
+            throw GitError("Invalid unchanged section range. Refresh the comparison.")
+        }
+        let count = section.count ?? (sources.old.count - section.oldStart)
+        guard count > 0 else { return [] }
+        let pairs = (0..<count).map { offset in
             let line = DiffLine(kind: .context, text: sources.old[section.oldStart + offset],
                                 oldNumber: section.oldStart + offset + 1,
                                 newNumber: section.newStart + offset + 1)
             return DiffPair(old: line, new: line)
         }
+        return DiffPresentation.foldedRows(
+            pairs: pairs,
+            oldImports: DiffPresentation.importLines(in: sources.oldSource, filename: file.oldPath),
+            newImports: DiffPresentation.importLines(in: sources.newSource, filename: file.path))
     }
 
     private func validatedContextSources(snapshot: ReviewSnapshot, file: FileDiff) throws

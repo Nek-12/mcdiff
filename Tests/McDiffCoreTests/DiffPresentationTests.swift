@@ -10,6 +10,11 @@ final class DiffPresentationTests: XCTestCase {
         ], fingerprint: "test")
     }
 
+    private func sourceRows(_ ext: String, _ texts: [String]) -> [PresentedRow] {
+        let source = texts.joined(separator: "\n")
+        return DiffPresentation.rows(for: file(ext, texts), oldSource: source, newSource: source)
+    }
+
     func testAllImportLanguagesAndAdjacentExecutableCode() {
         let examples: [(String, [String])] = [
             ("kt", ["import org.example.Model", "import org.example.Other as Alias"]),
@@ -22,20 +27,39 @@ final class DiffPresentationTests: XCTestCase {
             ("py", ["from package import (", "    one,", "    two as alias,", ")"])
         ]
         for (ext, imports) in examples {
-            let rows = DiffPresentation.rows(for: file(ext, imports + ["executeWork()"]))
+            let rows = sourceRows(ext, imports + ["executeWork()"])
             guard rows.count == 3, case .imports(let folded) = rows[1], case .code(let code) = rows[2] else {
                 XCTFail("Expected exactly one import block then executable code for \(ext)"); continue
             }
             XCTAssertEqual(folded.count, imports.count, ext)
             XCTAssertEqual(code.new?.text, "executeWork()")
-            let source = (imports + ["executeWork()"]).joined(separator: "\n")
-            let contextual = DiffPresentation.rows(for: file(ext, imports + ["executeWork()"]),
-                                                  oldSource: source, newSource: source)
-            guard contextual.count == 3, case .imports(let contextualImports) = contextual[1] else {
-                XCTFail("Expected source-backed imports for \(ext)"); continue
-            }
-            XCTAssertEqual(contextualImports.compactMap(\.new), folded.compactMap(\.new))
         }
+    }
+
+    func testAddedGradleFileFoldsImportsEvenWithGlobStrings() {
+        let texts = [
+            "import org.gradle.api.Project",
+            "import org.gradle.kotlin.dsl.withType",
+            "",
+            #"val pattern = "src/**/*.kt""#,
+            #"val secondPattern = "**/*.kts""#
+        ]
+        let file = FileDiff(path: "build.gradle.kts", status: "A", hunks: [
+            DiffHunk(header: "@@ -0,0 +1,5 @@", lines: texts.enumerated().map {
+                DiffLine(kind: .addition, text: $0.element, oldNumber: nil, newNumber: $0.offset + 1)
+            })
+        ], fingerprint: "added")
+        let rows = DiffPresentation.rows(for: file)
+        XCTAssertEqual(rows.compactMap { row -> [Int]? in
+            if case .imports(let pairs) = row { return pairs.compactMap { $0.new?.newNumber } }; return nil
+        }, [[1, 2]])
+    }
+
+    func testModifiedFileWithoutCompleteSourceKeepsImportLikeHunksVisible() {
+        let rows = DiffPresentation.rows(for: file("rs", ["use foo::bar;"]))
+        XCTAssertEqual(rows.compactMap { row -> String? in
+            if case .code(let pair) = row { return pair.new?.text }; return nil
+        }, ["use foo::bar;"])
     }
 
     func testPartialMultilineImportsUseFullSourceAndKeepOriginalLines() {
@@ -135,7 +159,7 @@ final class DiffPresentationTests: XCTestCase {
         ]
         for (ext, first, second) in examples {
             let block = [first, "", " \t ", second]
-            let rows = DiffPresentation.rows(for: file(ext, [""] + block + ["\t", "executeWork()"]))
+            let rows = sourceRows(ext, [""] + block + ["\t", "executeWork()"])
             guard rows.count == 5, case .code(let leading) = rows[1],
                   case .imports(let folded) = rows[2], case .code(let trailing) = rows[3],
                   case .code(let code) = rows[4] else {
@@ -159,7 +183,7 @@ final class DiffPresentationTests: XCTestCase {
             ("py", ["from package import (", "", "    one,", " \t", "    two as alias,", "", ")"])
         ]
         for (ext, texts) in examples {
-            let rows = DiffPresentation.rows(for: file(ext, texts))
+            let rows = sourceRows(ext, texts)
             guard rows.count == 2, case .imports(let folded) = rows[1] else {
                 XCTFail("Expected one multiline import block for \(ext)"); continue
             }
@@ -186,11 +210,8 @@ final class DiffPresentationTests: XCTestCase {
             ("go", ["import (", "", "\"fmt\"", " \t"]),
             ("txt", ["import os", "", "import sys"])
         ] {
-            let rows = DiffPresentation.rows(for: file(ext, texts))
+            let rows = sourceRows(ext, texts)
             XCTAssertFalse(rows.contains { if case .imports = $0 { return true }; return false }, "\(ext): \(texts)")
-            let source = texts.joined(separator: "\n")
-            let contextual = DiffPresentation.rows(for: file(ext, texts), oldSource: source, newSource: source)
-            XCTAssertFalse(contextual.contains { if case .imports = $0 { return true }; return false }, "\(ext): \(texts)")
             XCTAssertEqual(rows.compactMap { row -> String? in
                 if case .code(let pair) = row { return pair.new?.text }; return nil
             }, texts)
@@ -200,18 +221,14 @@ final class DiffPresentationTests: XCTestCase {
     func testCodeAndCommentsSeparateImportBlocks() {
         for separator in ["run();", "// explanation", "/* explanation */"] {
             let texts = ["import One from 'one';", "", separator, " \t", "import Two from 'two';"]
-            let rows = DiffPresentation.rows(for: file("ts", texts))
+            let rows = sourceRows("ts", texts)
             let visible = rows.compactMap { row -> String? in
                 if case .code(let pair) = row { return pair.new?.text }; return nil
             }
-            if separator.hasPrefix("/*") {
-                XCTAssertEqual(visible, texts, "Block comments disable folding without full lexical state")
-            } else {
-                XCTAssertEqual(visible, ["", separator, " \t"])
-                XCTAssertEqual(rows.compactMap { row -> [String]? in
-                    if case .imports(let pairs) = row { return pairs.compactMap { $0.new?.text } }; return nil
-                }, [[texts[0]], [texts[4]]])
-            }
+            XCTAssertEqual(visible, ["", separator, " \t"])
+            XCTAssertEqual(rows.compactMap { row -> [String]? in
+                if case .imports(let pairs) = row { return pairs.compactMap { $0.new?.text } }; return nil
+            }, [[texts[0]], [texts[4]]])
         }
     }
 
@@ -221,8 +238,11 @@ final class DiffPresentationTests: XCTestCase {
             DiffLine(kind: .context, text: "\t", oldNumber: 10, newNumber: 10),
             DiffLine(kind: .context, text: "import Two from 'two';", oldNumber: 11, newNumber: 11)
         ])
+        let source = (["import One from 'one';"] + Array(repeating: "", count: 8) +
+                      ["\t", "import Two from 'two';"]).joined(separator: "\n")
         let rows = DiffPresentation.rows(for: FileDiff(
-            path: first.path, hunks: first.hunks + [second], fingerprint: "test"))
+            path: first.path, hunks: first.hunks + [second], fingerprint: "test"),
+            oldSource: source, newSource: source, resolveContext: true)
         XCTAssertEqual(rows.compactMap { row -> [Int]? in
             if case .imports(let pairs) = row { return pairs.compactMap { $0.new?.newNumber } }; return nil
         }, [[1], [11]])
@@ -242,7 +262,9 @@ final class DiffPresentationTests: XCTestCase {
             DiffLine(kind: .context, text: "", oldNumber: 4, newNumber: 5)
         ]
         let file = FileDiff(path: "source.ts", hunks: [DiffHunk(header: "header", lines: lines)], fingerprint: "test")
-        let rows = DiffPresentation.rows(for: file)
+        let oldSource = lines.filter { $0.kind != .addition }.map(\.text).joined(separator: "\n")
+        let newSource = lines.filter { $0.kind != .deletion }.map(\.text).joined(separator: "\n")
+        let rows = DiffPresentation.rows(for: file, oldSource: oldSource, newSource: newSource)
         guard rows.count == 3, case .imports(let folded) = rows[1], case .code(let trailing) = rows[2] else {
             return XCTFail("Expected one folded changed import block with trailing whitespace visible")
         }
@@ -268,8 +290,11 @@ final class DiffPresentationTests: XCTestCase {
             DiffLine(kind: .addition, text: "", oldNumber: nil, newNumber: 2),
             DiffLine(kind: .context, text: "import Other from 'other';", oldNumber: 3, newNumber: 3)
         ]
+        let oldSource = lines.filter { $0.kind != .addition }.map(\.text).joined(separator: "\n")
+        let newSource = lines.filter { $0.kind != .deletion }.map(\.text).joined(separator: "\n")
         let rows = DiffPresentation.rows(for: FileDiff(
-            path: "source.ts", hunks: [DiffHunk(header: "header", lines: lines)], fingerprint: "test"))
+            path: "source.ts", hunks: [DiffHunk(header: "header", lines: lines)], fingerprint: "test"),
+            oldSource: oldSource, newSource: newSource)
         let visible = rows.compactMap { row -> DiffPair? in
             if case .code(let pair) = row { return pair }; return nil
         }

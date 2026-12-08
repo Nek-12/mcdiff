@@ -273,7 +273,7 @@ final class ScrollPreparationTransitionTests: XCTestCase {
             view.layoutSubtreeIfNeeded()
             try await wait { !view.isLayoutPending }
             let section = try XCTUnwrap(file.unchangedSections.first)
-            var pending: CheckedContinuation<[DiffPair], Never>?
+            var pending: CheckedContinuation<ExpandedContext, Never>?
             view.contexts.load = { _, _ in
                 await withCheckedContinuation { pending = $0 }
             }
@@ -284,11 +284,11 @@ final class ScrollPreparationTransitionTests: XCTestCase {
             view.scroll.reflectScrolledClipView(view.scroll.contentView)
             let identity = view.rows[source]
             let inset = view.scroll.documentVisibleRect.minY - view.table.rect(ofRow: source).minY
-            pending?.resume(returning: (1...100).map { (number: Int) in
+            pending?.resume(returning: ExpandedContext(rows: (1...100).map { (number: Int) in
                 let line = DiffLine(kind: .context, text: "let value\(number) = \"" + String(repeating: "wrapped text ", count: 12) + "\"",
                                     oldNumber: number, newNumber: number)
-                return DiffPair(old: line, new: line)
-            })
+                return .code(DiffPair(old: line, new: line))
+            }))
             try await wait {
                 if case .expanded = view.contexts.state(path: file.path, section: section.id) {
                     return !view.isLayoutPending

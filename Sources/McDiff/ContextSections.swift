@@ -11,12 +11,45 @@ actor ContextSource {
         try Task.checkCancellation()
         return rows
     }
-    func lines(file: FileDiff, section: UnchangedSection) throws -> [DiffPair] {
+    func lines(file: FileDiff, section: UnchangedSection) throws -> ExpandedContext {
         try Task.checkCancellation()
-        let lines = try GitRepository(path: snapshot.request.repository)
-            .unchangedLines(snapshot: snapshot, file: file, section: section)
+        let rows = try GitRepository(path: snapshot.request.repository)
+            .unchangedPresentation(snapshot: snapshot, file: file, section: section)
         try Task.checkCancellation()
-        return lines
+        return ExpandedContext(rows: rows)
+    }
+}
+
+struct ExpandedContext: Sendable {
+    let pairs: [DiffPair]
+    private let imports: [Range<Int>]
+
+    init(rows: [PresentedRow]) {
+        var pairs: [DiffPair] = [], imports: [Range<Int>] = []
+        for row in rows {
+            switch row {
+            case .code(let pair): pairs.append(pair)
+            case .imports(let run):
+                imports.append(pairs.count..<(pairs.count + run.count))
+                pairs += run
+            case .hunk, .context:
+                preconditionFailure("An unchanged section may only contain source rows and import folds.")
+            }
+        }
+        self.pairs = pairs
+        self.imports = imports
+    }
+
+    func forEachRun(_ visit: ([DiffPair], ImportBlock?) throws -> Void) rethrows {
+        if imports.isEmpty { try visit(pairs, nil); return }
+        var start = 0
+        for range in imports {
+            if start < range.lowerBound { try visit(Array(pairs[start..<range.lowerBound]), nil) }
+            let block = ImportBlock.contextLine(pairs[range.lowerBound].old!.oldNumber!)
+            try visit(Array(pairs[range]), block)
+            start = range.upperBound
+        }
+        if start < pairs.count { try visit(Array(pairs[start...]), nil) }
     }
 }
 
@@ -67,11 +100,11 @@ final class ContextSections {
     }
     enum State {
         case loading(Task<Void, Never>)
-        case expanded([DiffPair])
+        case expanded(ExpandedContext)
         case empty
         case failed(String)
     }
-    var load: ((FileDiff, UnchangedSection) async throws -> [DiffPair])?
+    var load: ((FileDiff, UnchangedSection) async throws -> ExpandedContext)?
     var resolve: ((FileDiff) async throws -> [PresentedRow])?
     var onChange: ((String, Int) -> Void)?
     var onResolved: ((String, [PresentedRow]?) -> Void)?
@@ -125,9 +158,9 @@ final class ContextSections {
             let task = Task { [weak self] in
                 do {
                     guard let load else { throw GitError("Context is unavailable. Reload the comparison.") }
-                    let pairs = try await load(file, section)
+                    let content = try await load(file, section)
                     guard !Task.isCancelled, let self else { return }
-                    self.entries[file.path, default: [:]][section.id] = pairs.isEmpty ? .empty : .expanded(pairs)
+                    self.entries[file.path, default: [:]][section.id] = content.pairs.isEmpty ? .empty : .expanded(content)
                 } catch {
                     guard !Task.isCancelled, let self else { return }
                     NSLog("Could not load context for %@: %@", file.path, error.localizedDescription)
@@ -140,13 +173,13 @@ final class ContextSections {
         onChange?(file.path, section.id)
     }
 
-    var expandedPairs: [String: [Int: [DiffPair]]] {
+    var expanded: [String: [Int: ExpandedContext]] {
         entries.compactMapValues { states in
-            let pairs = states.compactMapValues { state -> [DiffPair]? in
-                if case .expanded(let pairs) = state { return pairs }
+            let content = states.compactMapValues { state -> ExpandedContext? in
+                if case .expanded(let content) = state { return content }
                 return nil
             }
-            return pairs.isEmpty ? nil : pairs
+            return content.isEmpty ? nil : content
         }
     }
 
@@ -158,7 +191,8 @@ final class ContextSections {
             lines = index.lines(page: page, rows: presentation)
         }
         for state in (entries[path] ?? [:]).values {
-            guard case .expanded(let pairs) = state, let first = pairs.first else { continue }
+            guard case .expanded(let content) = state, let first = content.pairs.first else { continue }
+            let pairs = content.pairs
             var offsets = IndexSet()
             for firstNumber in [first.old?.oldNumber, first.new?.newNumber].compactMap({ $0 }) {
                 let start = max(0, pageStart - firstNumber)

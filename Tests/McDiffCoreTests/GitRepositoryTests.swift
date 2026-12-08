@@ -23,6 +23,17 @@ final class GitRepositoryTests: XCTestCase {
     private func load(base: String = "main", target: String? = nil, mergeBase: Bool = true) throws -> ReviewSnapshot {
         try repo.load(.init(repository: root.path, base: base, target: target, mergeBase: mergeBase))
     }
+    private func unchangedLines(snapshot: ReviewSnapshot, file: FileDiff, section: UnchangedSection) throws -> [DiffPair] {
+        try repo.unchangedPresentation(snapshot: snapshot, file: file, section: section).flatMap {
+            switch $0 {
+            case .code(let pair): return [pair]
+            case .imports(let pairs): return pairs
+            case .hunk, .context:
+                XCTFail("Expanded context must present source lines or imports.")
+                return []
+            }
+        }
+    }
 
     func testTypeChangesPreserveBothSourcesInWorktreeAndRevision() throws {
         for reversed in [false, true] {
@@ -113,6 +124,30 @@ final class GitRepositoryTests: XCTestCase {
         XCTAssertNil(ReviewFilters(whitespaceAndImports: true, metaChanges: true).skipReason(for: changed))
     }
 
+    func testRustAndPythonLocalImportsStayReviewableInWorktreeAndRevision() throws {
+        for (path, text) in [("global.rs", "use crate::before;\n"),
+                             ("local.rs", "fn run() {\n    use crate::before;\n}\n"),
+                             ("global.py", "from before import value\n"),
+                             ("local.py", "def run():\n    from before import value\n")] {
+            try write(path, text)
+        }
+        _ = try repo.git(["add", "."])
+        _ = try repo.git(["commit", "-m", "scoped imports"])
+        for path in ["global.rs", "local.rs", "global.py", "local.py"] {
+            let text = try String(contentsOf: root.appendingPathComponent(path), encoding: .utf8)
+            try write(path, text.replacingOccurrences(of: "before", with: "after"))
+        }
+        func verify(_ snapshot: ReviewSnapshot) {
+            let filters = ReviewFilters(whitespaceAndImports: true)
+            XCTAssertEqual(Set(snapshot.files.filter { filters.skipReason(for: $0) != nil }.map(\.path)),
+                           ["global.rs", "global.py"])
+            XCTAssertEqual(snapshot.files.count, 4)
+        }
+        try verify(load())
+        _ = try repo.git(["commit", "-am", "change imports"])
+        try verify(load(base: "HEAD~1", target: "HEAD", mergeBase: false))
+    }
+
     func testWorktreeIncludesCommittedStagedUnstagedAndUntrackedWithoutIndexMutation() throws {
         _ = try repo.git(["checkout", "-b", "feature"])
         try write("committed.swift", "committed\n")
@@ -162,7 +197,7 @@ final class GitRepositoryTests: XCTestCase {
         var shownOld = file.hunks.flatMap(\.lines).compactMap(\.oldNumber)
         var shownNew = file.hunks.flatMap(\.lines).compactMap(\.newNumber)
         for section in sections {
-            let pairs = try repo.unchangedLines(snapshot: snapshot, file: file, section: section)
+            let pairs = try unchangedLines(snapshot: snapshot, file: file, section: section)
             XCTAssertFalse(pairs.isEmpty)
             for pair in pairs {
                 let line = try XCTUnwrap(pair.old)
@@ -182,7 +217,7 @@ final class GitRepositoryTests: XCTestCase {
         let committed = try load(base: "HEAD~1", target: "HEAD", mergeBase: false)
         let committedFile = try XCTUnwrap(committed.files.first { $0.path == path })
         try write(path, "unrelated live content")
-        XCTAssertFalse(try repo.unchangedLines(snapshot: committed, file: committedFile,
+        XCTAssertFalse(try unchangedLines(snapshot: committed, file: committedFile,
                                              section: committedFile.unchangedSections[0]).isEmpty)
     }
 
@@ -202,20 +237,20 @@ final class GitRepositoryTests: XCTestCase {
             var stale = changed
             stale[index] = "edited after loading"
             try write("tracked.swift", stale.joined(separator: "\n") + "\n")
-            XCTAssertThrowsError(try repo.unchangedLines(snapshot: snapshot, file: file, section: first))
+            XCTAssertThrowsError(try unchangedLines(snapshot: snapshot, file: file, section: first))
             XCTAssertThrowsError(try repo.contextPresentation(snapshot: snapshot, file: file))
         }
         for stale in [source + "new trailing line\n", String(source.dropLast()), changed.dropLast().joined(separator: "\n")] {
             try write("tracked.swift", stale)
-            XCTAssertThrowsError(try repo.unchangedLines(snapshot: snapshot, file: file, section: first))
+            XCTAssertThrowsError(try unchangedLines(snapshot: snapshot, file: file, section: first))
             XCTAssertThrowsError(try repo.contextPresentation(snapshot: snapshot, file: file))
         }
         try write("tracked.swift", source)
-        XCTAssertFalse(try repo.unchangedLines(snapshot: snapshot, file: file, section: first).isEmpty)
+        XCTAssertFalse(try unchangedLines(snapshot: snapshot, file: file, section: first).isEmpty)
         XCTAssertFalse(try repo.contextPresentation(snapshot: snapshot, file: file).isEmpty)
     }
 
-    func testResolvedImportsLeaveOnlyOrdinaryContextDisclosuresAndValidateTheirSubranges() throws {
+    func testResolvedGoImportsKeepAllUnchangedSectionDisclosures() throws {
         let old = ["package sample", "", "import ("] + (1...40).map { "\t\"module\($0)\"" } +
             [")", "", "func main() {}"] + (1...10).map { "// remaining \($0)" }
         try write("source.go", old.joined(separator: "\n") + "\n")
@@ -231,22 +266,22 @@ final class GitRepositoryTests: XCTestCase {
         let imports = rows.compactMap { row -> [DiffPair]? in
             if case .imports(let pairs) = row { return pairs }; return nil
         }
-        XCTAssertEqual(imports.count, 1)
-        XCTAssertEqual(imports.first?.compactMap { $0.new?.newNumber }, Array(1...44))
+        XCTAssertEqual(imports.map { $0.compactMap { $0.new?.newNumber } }, [Array(10...16), Array(28...34)])
         let sections = rows.compactMap { row -> UnchangedSection? in
             if case .context(let section) = row { return section }; return nil
         }
+        XCTAssertEqual(sections, file.unchangedSections)
+        for (section, expectedImportLines) in zip(sections, [1...9, 17...27, 35...44]) {
+            let children = try repo.unchangedPresentation(snapshot: snapshot, file: file, section: section)
+            let childImports = children.flatMap { row -> [Int] in
+                if case .imports(let pairs) = row { return pairs.compactMap { $0.new?.newNumber } }; return []
+            }
+            XCTAssertEqual(childImports, Array(expectedImportLines))
+        }
         let tail = try XCTUnwrap(sections.last)
-        XCTAssertEqual(sections.count, 1)
-        XCTAssertEqual(tail.oldStart, 44)
-        let remainder = try repo.unchangedLines(snapshot: snapshot, file: file, section: tail)
-        XCTAssertEqual(remainder.compactMap { $0.new?.text }, Array(new.dropFirst(44)))
-        let invalid = UnchangedSection(beforeHunkIndex: tail.beforeHunkIndex,
-                                       oldStart: tail.oldStart, newStart: tail.newStart + 1, count: 2)
-        XCTAssertThrowsError(try repo.unchangedLines(snapshot: snapshot, file: file, section: invalid))
         let oversized = UnchangedSection(beforeHunkIndex: tail.beforeHunkIndex,
                                          oldStart: tail.oldStart, newStart: tail.newStart, count: Int.max)
-        XCTAssertThrowsError(try repo.unchangedLines(snapshot: snapshot, file: file, section: oversized))
+        XCTAssertThrowsError(try unchangedLines(snapshot: snapshot, file: file, section: oversized))
         _ = try repo.git(["add", "."])
         _ = try repo.git(["commit", "-m", "changed imports"])
         let committed = try load(base: "HEAD~1", target: "HEAD", mergeBase: false)
@@ -269,7 +304,7 @@ final class GitRepositoryTests: XCTestCase {
                 XCTAssertTrue(file.hunks.isEmpty)
                 let section = try XCTUnwrap(file.unchangedSections.first)
                 XCTAssertEqual(file.unchangedSections.count, 1)
-                XCTAssertEqual(try repo.unchangedLines(snapshot: snapshot, file: file, section: section).compactMap { $0.new?.text },
+                XCTAssertEqual(try unchangedLines(snapshot: snapshot, file: file, section: section).compactMap { $0.new?.text },
                                ["first", "second"])
             } else {
                 XCTAssertTrue(file.unchangedSections.isEmpty, file.path)
@@ -301,7 +336,7 @@ final class GitRepositoryTests: XCTestCase {
             var oldNumbers = hunk.lines.compactMap(\.oldNumber)
             var newNumbers = hunk.lines.compactMap(\.newNumber)
             for section in file.unchangedSections {
-                let pairs = try repo.unchangedLines(snapshot: snapshot, file: file, section: section)
+                let pairs = try unchangedLines(snapshot: snapshot, file: file, section: section)
                 oldNumbers += pairs.compactMap { $0.old?.oldNumber }
                 newNumbers += pairs.compactMap { $0.new?.newNumber }
             }
@@ -324,11 +359,11 @@ final class GitRepositoryTests: XCTestCase {
             let snapshot = try load()
             let file = try XCTUnwrap(snapshot.files.first)
             let first = try XCTUnwrap(file.unchangedSections.first)
-            XCTAssertFalse(try repo.unchangedLines(snapshot: snapshot, file: file, section: first).isEmpty)
+            XCTAssertFalse(try unchangedLines(snapshot: snapshot, file: file, section: first).isEmpty)
             let last = try XCTUnwrap(file.unchangedSections.last)
-            XCTAssertTrue(try repo.unchangedLines(snapshot: snapshot, file: file, section: last).isEmpty)
+            XCTAssertTrue(try unchangedLines(snapshot: snapshot, file: file, section: last).isEmpty)
             try write("tracked.swift", source + (ending.isEmpty ? "\n" : ""))
-            XCTAssertThrowsError(try repo.unchangedLines(snapshot: snapshot, file: file, section: first))
+            XCTAssertThrowsError(try unchangedLines(snapshot: snapshot, file: file, section: first))
         }
     }
 
@@ -349,6 +384,44 @@ final class GitRepositoryTests: XCTestCase {
         XCTAssertEqual(folded.compactMap { $0.old?.text }, ["import \"old\""])
     }
 
+    func testUnchangedSectionLoadsOnlyEligibleImportsAsChildren() throws {
+        let original = [
+            "// Root import", "use std::fmt;", "", "fn run() {",
+            "    use std::io;", "    let _ = io::empty();", "}"
+        ] + (1...20).map { "// unchanged \($0)" } + ["fn changed() {}"]
+        try write("source.rs", original.joined(separator: "\n") + "\n")
+        _ = try repo.git(["add", "."])
+        _ = try repo.git(["commit", "-m", "Rust source"])
+        var updated = original
+        updated[updated.count - 1] = "fn updated() {}"
+        try write("source.rs", updated.joined(separator: "\n") + "\n")
+        let snapshot = try load()
+        let file = try XCTUnwrap(snapshot.files.first { $0.path == "source.rs" })
+        let parent = try XCTUnwrap(file.unchangedSections.first)
+        let top = try repo.contextPresentation(snapshot: snapshot, file: file)
+        XCTAssertEqual(top.compactMap { if case .context(let section) = $0 { section } else { nil } }, [parent])
+        XCTAssertTrue(top.allSatisfy { if case .imports = $0 { false } else { true } })
+
+        let children = try repo.unchangedPresentation(snapshot: snapshot, file: file, section: parent)
+        let folded = children.flatMap { row -> [DiffPair] in
+            if case .imports(let pairs) = row { return pairs }; return []
+        }
+        XCTAssertEqual(folded.compactMap { $0.old?.oldNumber }, [2])
+        XCTAssertEqual(folded.compactMap { $0.new?.newNumber }, [2])
+        let local = children.compactMap { row -> DiffPair? in
+            if case .code(let pair) = row, pair.old?.oldNumber == 5 { return pair }; return nil
+        }
+        XCTAssertEqual(local.first?.old?.text, "    use std::io;")
+        XCTAssertEqual(local.first?.new?.newNumber, 5)
+
+        let subrange = UnchangedSection(beforeHunkIndex: parent.beforeHunkIndex,
+                                        oldStart: 1, newStart: 1, count: 1)
+        XCTAssertThrowsError(try repo.unchangedPresentation(snapshot: snapshot, file: file, section: subrange))
+        updated[0] = "// Edited after opening the review"
+        try write("source.rs", updated.joined(separator: "\n") + "\n")
+        XCTAssertThrowsError(try repo.unchangedPresentation(snapshot: snapshot, file: file, section: parent))
+    }
+
     func testUnchangedSectionsUseGitCanonicalLineEndingsWithoutWritingObjectsOrIndex() throws {
         _ = try repo.git(["config", "core.autocrlf", "input"])
         let original = (1...20).map { "line \($0)" }
@@ -364,7 +437,7 @@ final class GitRepositoryTests: XCTestCase {
         let indexBefore = try Data(contentsOf: root.appendingPathComponent(".git/index"))
         let objectsBefore = try repo.git(["count-objects", "-v"]).text
         for section in file.unchangedSections {
-            let pairs = try repo.unchangedLines(snapshot: snapshot, file: file, section: section)
+            let pairs = try unchangedLines(snapshot: snapshot, file: file, section: section)
             for pair in pairs {
                 XCTAssertEqual(pair.new?.text, original[try XCTUnwrap(pair.old?.oldNumber) - 1])
             }
@@ -374,7 +447,7 @@ final class GitRepositoryTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("tracked.swift"), encoding: .utf8), workingSource)
         changed[0] = "new unreviewed edit"
         try write("tracked.swift", changed.joined(separator: "\r\n") + "\r\n")
-        XCTAssertThrowsError(try repo.unchangedLines(snapshot: snapshot, file: file, section: file.unchangedSections[0]))
+        XCTAssertThrowsError(try unchangedLines(snapshot: snapshot, file: file, section: file.unchangedSections[0]))
     }
 
     func testUnchangedSectionsHonorGitCleanFilters() throws {
@@ -389,14 +462,14 @@ final class GitRepositoryTests: XCTestCase {
         try write("tracked.swift", changed.joined(separator: "\n") + "\n")
         let snapshot = try load()
         let file = try XCTUnwrap(snapshot.files.first { $0.path == "tracked.swift" })
-        let pairs = try repo.unchangedLines(snapshot: snapshot, file: file, section: file.unchangedSections[0])
+        let pairs = try unchangedLines(snapshot: snapshot, file: file, section: file.unchangedSections[0])
         XCTAssertEqual(pairs.first?.new?.text, "LINE 1")
         changed[0] = "unreviewed"
         try write("tracked.swift", changed.joined(separator: "\n") + "\n")
-        XCTAssertThrowsError(try repo.unchangedLines(snapshot: snapshot, file: file, section: file.unchangedSections[0]))
+        XCTAssertThrowsError(try unchangedLines(snapshot: snapshot, file: file, section: file.unchangedSections[0]))
         _ = try repo.git(["config", "filter.upper.clean", "false"])
         _ = try repo.git(["config", "filter.upper.required", "true"])
-        XCTAssertThrowsError(try repo.unchangedLines(snapshot: snapshot, file: file, section: file.unchangedSections[0])) {
+        XCTAssertThrowsError(try unchangedLines(snapshot: snapshot, file: file, section: file.unchangedSections[0])) {
             XCTAssertTrue($0.localizedDescription.contains("filter"))
             XCTAssertTrue($0.localizedDescription.contains("failed"))
         }
@@ -412,7 +485,7 @@ final class GitRepositoryTests: XCTestCase {
         _ = try repo.git(["mv", "old.link", "new.link"])
         let snapshot = try load()
         let file = try XCTUnwrap(snapshot.files.first { $0.path == "new.link" })
-        let pairs = try repo.unchangedLines(snapshot: snapshot, file: file, section: file.unchangedSections[0])
+        let pairs = try unchangedLines(snapshot: snapshot, file: file, section: file.unchangedSections[0])
         XCTAssertEqual(pairs.first?.new?.text, "target-in-lowercase")
     }
 
@@ -429,7 +502,7 @@ final class GitRepositoryTests: XCTestCase {
         try data.write(to: url)
         let snapshot = try load()
         let file = try XCTUnwrap(snapshot.files.first { $0.path == "tracked.swift" })
-        let pairs = try repo.unchangedLines(snapshot: snapshot, file: file, section: file.unchangedSections[0])
+        let pairs = try unchangedLines(snapshot: snapshot, file: file, section: file.unchangedSections[0])
         XCTAssertEqual(pairs.first?.new?.text, "line 1")
         XCTAssertEqual(try Data(contentsOf: url), data)
     }
@@ -442,13 +515,13 @@ final class GitRepositoryTests: XCTestCase {
         let snapshot = try load()
         let file = try XCTUnwrap(snapshot.files.first { $0.path == "new.bin" })
         for section in file.unchangedSections {
-            XCTAssertThrowsError(try repo.unchangedLines(snapshot: snapshot, file: file, section: section)) {
+            XCTAssertThrowsError(try unchangedLines(snapshot: snapshot, file: file, section: section)) {
                 XCTAssertTrue($0.localizedDescription.contains("binary"))
             }
         }
     }
 
-    func testSourceContextFoldsCompleteGoImportsInWorktreeAndRevisions() throws {
+    func testSourceContextRecognizesPartialGoImportsInWorktreeAndRevisions() throws {
         let path = "imports \"odd\"\t\n.go"
         let prefix = ["package sample", "", "import ("] + (0..<8).map { "    \"package\($0)\"" }
         let oldLines = prefix + ["", "    alias \"old\"", ")", "", "func work() {}"]
@@ -472,8 +545,13 @@ final class GitRepositoryTests: XCTestCase {
             XCTAssertTrue(folded.contains { $0.old?.text == "    alias \"old\"" })
             XCTAssertTrue(folded.contains { $0.new?.text == ")" })
             XCTAssertFalse(folded.contains { $0.new?.text == "func work() {}" })
-            XCTAssertEqual(folded.compactMap { $0.old?.text }, Array(oldLines.dropLast(2)))
-            XCTAssertEqual(folded.compactMap { $0.new?.text }, Array(newLines.dropLast(2)))
+            let parent = try XCTUnwrap(file.unchangedSections.first)
+            let children = try repo.unchangedPresentation(snapshot: snapshot, file: file, section: parent)
+            let childImports = children.flatMap { row -> [DiffPair] in
+                if case .imports(let pairs) = row { return pairs }; return []
+            }
+            XCTAssertEqual((childImports + folded).compactMap { $0.old?.text }, Array(oldLines.dropLast(2)))
+            XCTAssertEqual((childImports + folded).compactMap { $0.new?.text }, Array(newLines.dropLast(2)))
             XCTAssertEqual(DiffPresentation.sourceRows(folded, layout: .unified).filter {
                 $0.pair.old?.kind == .context
             }.count, folded.filter { $0.old?.kind == .context }.count)
@@ -839,6 +917,19 @@ final class GitRepositoryTests: XCTestCase {
         _ = try repo.git(["commit", "-m", "format changes"])
         let committed = try load(base: "HEAD~1", target: "HEAD", mergeBase: false)
         XCTAssertEqual(committed.files.first { $0.path == "Odd \"path\"\t\n.kt" }?.isWhitespaceAndImportsOnly, true)
+    }
+
+    func testImportEditBeyondHunkContextStillQualifiesForAutoReview() throws {
+        let source = "import example.\n" + String(repeating: "    nested.\n", count: 12) +
+            "    OldType\n\nfun run() = Unit\n"
+        try write("Nested.kt", source)
+        _ = try repo.git(["add", "."])
+        _ = try repo.git(["commit", "-m", "multiline import"])
+        try write("Nested.kt", source.replacingOccurrences(of: "OldType", with: "NewType"))
+
+        let file = try XCTUnwrap(try load().files.first { $0.path == "Nested.kt" })
+        XCTAssertFalse(file.hunks.flatMap(\.lines).contains { $0.text.contains("import") })
+        XCTAssertTrue(file.isWhitespaceAndImportsOnly)
     }
 
     func testCombinedIgnoreUsesCanonicalSourcesAcrossStagedWorktreeAndRevisionComparisons() throws {

@@ -1,9 +1,14 @@
 import AppKit
 import McDiffCore
 
+enum ImportBlock: Hashable, Sendable {
+    case diffRow(Int)
+    case contextLine(Int)
+}
+
 enum DiffSearchTarget: Equatable {
     case path(file: Int)
-    case code(file: Int, side: DiffSide, line: Int, importBlock: Int?)
+    case code(file: Int, side: DiffSide, line: Int, importBlock: ImportBlock?)
     case markdown(file: Int, side: DiffSide)
 
     var file: Int {
@@ -76,7 +81,7 @@ extension FileDiff {
 actor DiffSearchEngine {
     func search(query: String, files: [FileDiff], presentations: [String: [PresentedRow]],
                 markdown: [String: MarkdownFileContent], sourcePaths: Set<String>, layout: DiffLayout = .split,
-                context: [String: [Int: [DiffPair]]] = [:],
+                context: [String: [Int: ExpandedContext]] = [:],
                 ignoringWhitespace: Bool = false) throws -> DiffSearchResults {
         var groups: [DiffSearchResults.Group] = []
         var matchingFiles: [Int] = []
@@ -108,7 +113,7 @@ actor DiffSearchEngine {
                 continue
             }
             var code: [DiffPair] = []
-            func appendPairs(_ pairs: [DiffPair], importBlock: Int?) throws {
+            func appendPairs(_ pairs: [DiffPair], importBlock: ImportBlock?) throws {
                 let displayed = ignoringWhitespace ? DiffPresentation.ignoringWhitespace(in: pairs, file: file) : pairs
                 for row in DiffPresentation.sourceRows(displayed, layout: layout) {
                     let pair = row.pair
@@ -138,11 +143,11 @@ actor DiffSearchEngine {
                     try flush()
                 case .context(let section):
                     try flush()
-                    try appendPairs(context[file.path]?[section.id] ?? [], importBlock: nil)
+                    try context[file.path]?[section.id]?.forEachRun { try appendPairs($0, importBlock: $1) }
                 case .code(let pair): code.append(pair)
                 case .imports(let pairs):
                     try flush()
-                    try appendPairs(pairs, importBlock: block)
+                    try appendPairs(pairs, importBlock: .diffRow(block))
                 }
             }
             try flush()

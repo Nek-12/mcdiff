@@ -2,6 +2,18 @@ import XCTest
 @testable import McDiffCore
 
 final class FileClassifierTests: XCTestCase {
+    func testOnlyModuleImportsCanBeAutoReviewedAsImportEdits() {
+        for (path, topLevel, functionLocal) in [
+            ("lib.rs", "mod nested {\n    use old::Item;\n}\n", "fn load() {\n    use old::Item;\n}\n"),
+            ("module.py", "from old import Item\n", "def load():\n    from old import Item\n")
+        ] {
+            XCTAssertTrue(FileClassifier.isWhitespaceAndImportsOnly(
+                path: path, oldContent: topLevel, newContent: topLevel.replacingOccurrences(of: "old", with: "new")))
+            XCTAssertFalse(FileClassifier.isWhitespaceAndImportsOnly(
+                path: path, oldContent: functionLocal, newContent: functionLocal.replacingOccurrences(of: "old", with: "new")))
+        }
+    }
+
     func testMetaFilterControlsRemovalsAndMetadataWithoutHidingEditedRenames() {
         let deletion = DiffLine(kind: .deletion, text: "removed", oldNumber: 1, newNumber: nil)
         let addition = DiffLine(kind: .addition, text: "replacement", oldNumber: nil, newNumber: 1)

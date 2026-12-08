@@ -155,6 +155,8 @@ final class UnifiedViewportTests: XCTestCase {
             DiffLine(kind: .context, text: "run()", oldNumber: 3, newNumber: 2)
         ])], fingerprint: "imports")
         let (view, window) = makeView([file])
+        view.setFiles([file], presentations: [file.path: DiffPresentation.rows(
+            for: file, oldSource: "import Old\nimport Older\nrun()\n", newSource: "import New\nrun()\n")])
         defer { window.orderOut(nil) }
         try await ready(view)
         XCTAssertEqual(view.rows.count, 4)

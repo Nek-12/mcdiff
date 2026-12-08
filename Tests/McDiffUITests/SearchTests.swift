@@ -9,8 +9,8 @@ final class SearchTests: XCTestCase {
             FileDiff(path: "Needle.kt", hunks: [DiffHunk(header: "", lines: [
                 DiffLine(kind: .context, text: "import sample.Needle", oldNumber: 1, newNumber: 1),
                 DiffLine(kind: .context, text: "val context = \"needle NEEDLE 👩🏽‍💻 café\"", oldNumber: 2, newNumber: 2),
-                DiffLine(kind: .deletion, text: "old needle", oldNumber: 3, newNumber: nil),
-                DiffLine(kind: .addition, text: "new needle", oldNumber: nil, newNumber: 3)
+                DiffLine(kind: .deletion, text: "// old needle", oldNumber: 3, newNumber: nil),
+                DiffLine(kind: .addition, text: "// new needle", oldNumber: nil, newNumber: 3)
             ])], fingerprint: "source"),
             FileDiff(path: "docs/guide.md", hunks: [DiffHunk(header: "", lines: [
                 DiffLine(kind: .addition, text: "# hunk only", oldNumber: nil, newNumber: 1)
@@ -20,7 +20,16 @@ final class SearchTests: XCTestCase {
     }
 
     private func presentations(_ files: [FileDiff]) -> [String: [PresentedRow]] {
-        Dictionary(uniqueKeysWithValues: files.map { ($0.path, DiffPresentation.rows(for: $0)) })
+        Dictionary(uniqueKeysWithValues: files.map { file in
+            if file.path == "Needle.kt" {
+                let lines = file.hunks[0].lines
+                func source(for side: DiffSide) -> String {
+                    lines.filter { (side == .old ? $0.oldNumber : $0.newNumber) != nil }.map(\.text).joined(separator: "\n") + "\n"
+                }
+                return (file.path, DiffPresentation.rows(for: file, oldSource: source(for: .old), newSource: source(for: .new)))
+            }
+            return (file.path, DiffPresentation.rows(for: file))
+        })
     }
 
     func testSearchPathsOldNewContextImportsAndRepeatedUnicodeOccurrences() async throws {
@@ -32,7 +41,7 @@ final class SearchTests: XCTestCase {
         XCTAssertEqual(result.count, 6, "Path, import, two context occurrences, deletion and addition")
         let targets = try (0..<result.count).compactMap { try result.match(at: $0)?.target }
         XCTAssertEqual(targets.first, .path(file: 0))
-        XCTAssertEqual(targets[1], .code(file: 0, side: .new, line: 1, importBlock: 1))
+        XCTAssertEqual(targets[1], .code(file: 0, side: .new, line: 1, importBlock: .diffRow(1)))
         XCTAssertEqual(targets[2], .code(file: 0, side: .new, line: 2, importBlock: nil))
         XCTAssertEqual(targets[3], targets[2], "Repeated occurrences on a line are independently navigable")
         XCTAssertEqual(targets[4], .code(file: 0, side: .old, line: 3, importBlock: nil))
@@ -106,8 +115,8 @@ final class SearchTests: XCTestCase {
         view.nextSearchMatch()
         try await ready(view)
         XCTAssertTrue(view.expanded.contains("Needle.kt"))
-        XCTAssertTrue(view.importsExpanded(path: "Needle.kt", block: 1))
-        XCTAssertEqual(view.currentSearchMatch?.target, .code(file: 0, side: .new, line: 1, importBlock: 1))
+        XCTAssertTrue(view.importsExpanded(path: "Needle.kt", block: .diffRow(1)))
+        XCTAssertEqual(view.currentSearchMatch?.target, .code(file: 0, side: .new, line: 1, importBlock: .diffRow(1)))
         view.nextSearchMatch(backwards: true)
         try await ready(view)
         view.nextSearchMatch(backwards: true)

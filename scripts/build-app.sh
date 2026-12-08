@@ -51,6 +51,10 @@ cp .build/checkouts/Highlightr/src/assets/highlighter/LICENSE "$LICENSES/highlig
 cp .build/checkouts/swift-markdown/LICENSE.txt "$LICENSES/swift-markdown-LICENSE.txt"
 cp .build/checkouts/swift-markdown/NOTICE.txt "$LICENSES/swift-markdown-NOTICE.txt"
 cp .build/checkouts/swift-cmark/COPYING "$LICENSES/swift-cmark-COPYING"
+for dependency in tree-sitter tree-sitter-{go,java,javascript,kotlin,python,rust,typescript}; do
+    cp ".build/checkouts/$dependency/LICENSE" "$LICENSES/$dependency-LICENSE"
+done
+cp .build/checkouts/tree-sitter/lib/src/unicode/LICENSE "$LICENSES/tree-sitter-unicode-LICENSE"
 # Keep the bundled JS's newer copyright header alongside its original BSD license.
 awk '
     NR == 1 && $0 != "/*!" { exit 1 }

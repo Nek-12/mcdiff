@@ -14,25 +14,22 @@ public enum PresentedRow: Sendable {
 }
 
 public enum DiffPresentation {
-    private static let importExtensions: Set<String> = [
-        "kt", "kts", "java", "go", "ts", "tsx", "js", "jsx", "mjs", "cjs", "rs", "py", "pyi"
-    ]
-
-    /// Single-line import grammars permit cheap rejection before reading blobs.
-    /// This is only a prefilter: quoted fragments still need full-source validation.
+    /// Import scope can only be established from complete source.
     static func mayBeWhitespaceAndImportsOnly(_ file: FileDiff) -> Bool {
-        let ext = (file.path as NSString).pathExtension.lowercased()
-        if importExtensions.contains(ext) && !["kt", "kts", "java"].contains(ext) { return true }
-        func significant(_ lines: [DiffLine], side: DiffSide) -> String {
-            lines.filter { importLineNumbers([$0], ext: ext, side: side).isEmpty }
-                .map { $0.text.filter { !$0.isWhitespace } }.joined()
+        if ImportRecognition.supports(filename: file.oldPath) ||
+           ImportRecognition.supports(filename: file.path) {
+            // Only a single hunk starting at the beginning of both files rules
+            // out imports that start outside the displayed source.
+            guard file.oldPath == file.path,
+                  file.hunks.count == 1, let hunk = file.hunks.first,
+                  hunk.oldRange?.lowerBound == 0, hunk.newRange?.lowerBound == 0 else { return true }
+            if ImportRecognition.mayContainImportInPrefix(hunk.lines, filename: file.path) { return true }
         }
         return file.hunks.allSatisfy { hunk in
             let old = hunk.lines.filter { $0.kind == .deletion }
             let new = hunk.lines.filter { $0.kind == .addition }
-            let whitespaceOnly = old.map { $0.text.filter { !$0.isWhitespace } }.joined() ==
+            return old.map { $0.text.filter { !$0.isWhitespace } }.joined() ==
                 new.map { $0.text.filter { !$0.isWhitespace } }.joined()
-            return whitespaceOnly || significant(old, side: .old) == significant(new, side: .new)
         }
     }
 
@@ -141,77 +138,34 @@ public enum DiffPresentation {
     public static func rows(for file: FileDiff, oldSource: String? = nil, newSource: String? = nil,
                             resolveContext: Bool = false) -> [PresentedRow] {
         var result: [PresentedRow] = []
-        let oldExtension = (file.oldPath as NSString).pathExtension.lowercased()
-        let newExtension = (file.path as NSString).pathExtension.lowercased()
-        let oldContext = oldSource.map { sourceImportNumbers($0, file: file, ext: oldExtension, side: .old) }
-        let newContext = newSource.map { sourceImportNumbers($0, file: file, ext: newExtension, side: .new) }
+        let oldImports = sourceImportNumbers(oldSource, file: file, filename: file.oldPath, side: .old)
+        let newImports = sourceImportNumbers(newSource, file: file, filename: file.path, side: .new)
         let sections = Dictionary(uniqueKeysWithValues: file.unchangedSections.map { ($0.beforeHunkIndex, $0) })
         let sourceLines = resolveContext ? oldSource?.components(separatedBy: "\n") : nil
         let sourceCount = sourceLines.map { $0.count - ($0.last == "" ? 1 : 0) } ?? 0
-        var pendingImports: [DiffPair] = []
-        func flushImports() {
-            if !pendingImports.isEmpty {
-                result.append(.imports(pendingImports))
-                pendingImports.removeAll(keepingCapacity: true)
-            }
-        }
-        func append(_ pair: DiffPair, oldImports: Set<Int>, newImports: Set<Int>) {
-            let oldFold = pair.old == nil || pair.old?.oldNumber.map(oldImports.contains) == true
-            let newFold = pair.new == nil || pair.new?.newNumber.map(newImports.contains) == true
-            if oldFold && newFold { pendingImports.append(pair) }
-            else { flushImports(); result.append(.code(pair)) }
-        }
         func appendContext(before hunk: Int) {
             guard let section = sections[hunk] else { return }
-            guard let sourceLines, let oldContext, let newContext else {
-                flushImports()
+            guard let sourceLines, newSource != nil else {
                 result.append(.context(section))
                 return
             }
             let count = section.count ?? (sourceCount - section.oldStart)
             guard count > 0 else { return }
-            func isImport(_ offset: Int) -> Bool {
-                oldContext.contains(section.oldStart + offset + 1) &&
-                    newContext.contains(section.newStart + offset + 1)
-            }
-            // Imports own their complete source runs, including omitted lines.
-            // Only ordinary context is subject to the five-line disclosure rule.
-            var start = 0
-            while start < count {
-                let imports = isImport(start)
-                var end = start + 1
-                while end < count && isImport(end) == imports { end += 1 }
-                if !imports && end - start >= 5 {
-                    flushImports()
-                    result.append(.context(UnchangedSection(
-                        beforeHunkIndex: section.beforeHunkIndex,
-                        oldStart: section.oldStart + start, newStart: section.newStart + start,
-                        count: section.count == nil && end == count ? nil : end - start)))
-                } else {
-                    for offset in start..<end {
-                        let line = DiffLine(kind: .context, text: sourceLines[section.oldStart + offset],
-                                            oldNumber: section.oldStart + offset + 1,
-                                            newNumber: section.newStart + offset + 1)
-                        append(DiffPair(old: line, new: line), oldImports: oldContext, newImports: newContext)
-                    }
+            if count >= 5 {
+                result.append(.context(section))
+            } else {
+                let pairs = (0..<count).map { offset in
+                    let line = DiffLine(kind: .context, text: sourceLines[section.oldStart + offset],
+                                        oldNumber: section.oldStart + offset + 1,
+                                        newNumber: section.newStart + offset + 1)
+                    return DiffPair(old: line, new: line)
                 }
-                start = end
+                result += foldedRows(pairs: pairs, oldImports: oldImports, newImports: newImports)
             }
         }
         for (index, hunk) in file.hunks.enumerated() {
             appendContext(before: index)
-            if !resolveContext {
-                flushImports()
-                result.append(.hunk(hunk.header))
-            }
-            let oldLines = hunk.lines.filter { $0.kind != .addition }
-            let newLines = hunk.lines.filter { $0.kind != .deletion }
-            let oldImports = resolveContext ? oldContext ?? [] :
-                includingWhitespace(oldContext ?? (sections.isEmpty ? importLineNumbers(oldLines, ext: oldExtension, side: .old) : []),
-                                    lines: oldLines, side: .old)
-            let newImports = resolveContext ? newContext ?? [] :
-                includingWhitespace(newContext ?? (sections.isEmpty ? importLineNumbers(newLines, ext: newExtension, side: .new) : []),
-                                    lines: newLines, side: .new)
+            if !resolveContext { result.append(.hunk(hunk.header)) }
             var pairs: [DiffPair] = [], i = 0
             while i < hunk.lines.count {
                 let line = hunk.lines[i]
@@ -229,26 +183,39 @@ public enum DiffPresentation {
                     }
                 }
             }
-            for pair in pairs {
-                append(pair, oldImports: oldImports, newImports: newImports)
-            }
-            if !resolveContext { flushImports() }
+            result += foldedRows(pairs: pairs, oldImports: oldImports, newImports: newImports)
         }
         appendContext(before: file.hunks.count)
-        flushImports()
         return result
     }
 
-    private static func matches(_ text: String, _ pattern: String) -> Bool {
-        text.range(of: pattern, options: .regularExpression) != nil
+    public static func foldedRows(pairs: [DiffPair], oldImports: Set<Int>,
+                                  newImports: Set<Int>) -> [PresentedRow] {
+        guard !oldImports.isEmpty || !newImports.isEmpty else { return pairs.map(PresentedRow.code) }
+        let oldImports = includingWhitespace(oldImports, lines: pairs.compactMap(\.old), side: .old)
+        let newImports = includingWhitespace(newImports, lines: pairs.compactMap(\.new), side: .new)
+        var rows: [PresentedRow] = []
+        var pending: [DiffPair] = []
+        func flush() {
+            if !pending.isEmpty { rows.append(.imports(pending)); pending.removeAll(keepingCapacity: true) }
+        }
+        for pair in pairs {
+            let old = pair.old == nil || pair.old?.oldNumber.map(oldImports.contains) == true
+            let new = pair.new == nil || pair.new?.newNumber.map(newImports.contains) == true
+            if old && new { pending.append(pair) }
+            else { flush(); rows.append(.code(pair)) }
+        }
+        flush()
+        return rows
     }
 
     private static func includingWhitespace(_ imports: Set<Int>, lines: [DiffLine], side: DiffSide) -> Set<Int> {
+        guard !imports.isEmpty else { return [] }
         var result: Set<Int> = [], whitespace: [Int] = []
         var followsImport = false
         for line in lines {
             guard let number = side == .old ? line.oldNumber : line.newNumber else { continue }
-            if line.text.trimmingCharacters(in: .whitespaces).isEmpty {
+            if line.text.allSatisfy(\.isWhitespace) {
                 if followsImport { whitespace.append(number) }
             } else if imports.contains(number) {
                 result.insert(number)
@@ -263,112 +230,40 @@ public enum DiffPresentation {
         return result
     }
 
-    private static func sourceImportNumbers(_ source: String, file: FileDiff, ext: String, side: DiffSide) -> Set<Int> {
-        guard importExtensions.contains(ext) else { return [] }
-        let scan = SourceLexing(source, ext: ext)
-        let texts = scan.lines
+    private static func sourceImportNumbers(_ source: String?, file: FileDiff,
+                                            filename: String, side: DiffSide) -> Set<Int> {
+        guard ImportRecognition.supports(filename: filename) else { return [] }
+        guard let source else {
+            let isWholeFile = (file.status == "A" && side == .new) || (file.status == "D" && side == .old)
+            guard isWholeFile, let hunk = file.hunks.first, file.hunks.count == 1 else { return [] }
+            let expectedKind: LineKind = side == .old ? .deletion : .addition
+            guard hunk.lines.enumerated().allSatisfy({ offset, line in
+                line.kind == expectedKind && (side == .old ? line.oldNumber : line.newNumber) == offset + 1
+            }) else { return [] }
+            let body = hunk.lines.map(\.text).joined(separator: "\n")
+            let ending = hunk.noFinalNewlineSides.contains(side) ? "" : "\n"
+            return ImportRecognition.lineNumbers(in: body + ending, filename: filename)
+        }
+        let texts = source.components(separatedBy: "\n")
         // The working file can change after Git produced the patch. Never fold
         // lines using source context from a different version of that file.
-        guard file.hunks.flatMap(\.lines).allSatisfy({ line in
-            guard let number = side == .old ? line.oldNumber : line.newNumber else { return true }
-            return number > 0 && number <= texts.count && texts[number - 1] == line.text
+        guard file.hunks.allSatisfy({ hunk in
+            hunk.lines.allSatisfy { line in
+                guard let number = side == .old ? line.oldNumber : line.newNumber else { return true }
+                return number > 0 && number <= texts.count && texts[number - 1].utf8.elementsEqual(line.text.utf8)
+            }
         }) else { return [] }
-        return sourceImportNumbers(scan, ext: ext, side: side)
+        return ImportRecognition.lineNumbers(in: source, filename: filename)
     }
 
-    static func sourceImportNumbers(_ scan: SourceLexing, ext: String, side: DiffSide = .new) -> Set<Int> {
-        guard importExtensions.contains(ext) else { return [] }
-        let lines = scan.lines.enumerated().map {
+    /// Recognized declarations and the whitespace between them in complete source.
+    static func importLines(in source: String, filename: String) -> Set<Int> {
+        let numbers = ImportRecognition.lineNumbers(in: source, filename: filename)
+        guard !numbers.isEmpty else { return [] }
+        let lines = source.components(separatedBy: "\n").enumerated().map {
             DiffLine(kind: .context, text: $0.element, oldNumber: $0.offset + 1, newNumber: $0.offset + 1)
         }
-        // Scan from the start of the file so a hunk inside a string/comment
-        // cannot masquerade as imports. Unsafe lines also separate import runs.
-        var numbers: Set<Int> = [], segment: [DiffLine] = []
-        for (index, line) in lines.enumerated() {
-            if scan.importSafe[index] { segment.append(line) }
-            else {
-                numbers.formUnion(importLineNumbers(segment, ext: ext, side: side))
-                segment.removeAll(keepingCapacity: true)
-            }
-        }
-        numbers.formUnion(importLineNumbers(segment, ext: ext, side: side))
-        return includingWhitespace(numbers, lines: lines, side: side)
-    }
-
-    private static func importLineNumbers(_ lines: [DiffLine], ext: String, side: DiffSide) -> Set<Int> {
-        guard importExtensions.contains(ext) else { return [] }
-        // Without full-file lexical state, multiline string/comment hunks are not
-        // safe candidates for folding source-looking text.
-        guard !lines.contains(where: { $0.text.contains("\"\"\"") || $0.text.contains("'''") || $0.text.contains("`") || $0.text.contains("/*") || $0.text.contains("*/") }) else { return [] }
-        var numbers: Set<Int> = [], i = 0
-        while i < lines.count {
-            guard lines[i].text.utf16.count <= 32_768 else { i += 1; continue }
-            var statement = lines[i].text.trimmingCharacters(in: .whitespaces)
-            let start = i
-            var end = i
-            func complete(_ s: String) -> Bool {
-                switch ext {
-                case "kt", "kts":
-                    return matches(s, #"^package\s+[\p{L}_][\p{L}\p{N}_]*(?:\.[\p{L}_][\p{L}\p{N}_]*)*;?$"#) ||
-                        matches(s, #"^import\s+[\p{L}_][\p{L}\p{N}_]*(?:\.[\p{L}\p{N}_]+)*(?:\.\*)?(?:\s+as\s+[\p{L}_][\p{L}\p{N}_]*)?;?$"#)
-                case "java":
-                    return matches(s, #"^package\s+[\p{L}_$][\p{L}\p{N}_$]*(?:\.[\p{L}_$][\p{L}\p{N}_$]*)*;$"#) ||
-                        matches(s, #"^import\s+(?:static\s+)?[\p{L}_$][\p{L}\p{N}_$]*(?:\.[\p{L}\p{N}_$]+)*(?:\.\*)?;$"#)
-                case "go":
-                    return matches(s, #"^package\s+[\p{L}_][\p{L}\p{N}_]*;?$"#) ||
-                        matches(s, #"^import\s+(?:(?:[\p{L}_][\p{L}\p{N}_]*|\.)\s+)?"[^"\n]+"\s*$"#) ||
-                        matches(s, #"^import\s*\(\s*(?:(?:(?:[\p{L}_][\p{L}\p{N}_]*|\.)\s+)?"[^"\n]+"\s*)+\)$"#)
-                case "py", "pyi":
-                    let names = #"[\p{L}_][\p{L}\p{N}_]*(?:\.[\p{L}_][\p{L}\p{N}_]*)*(?:\s+as\s+[\p{L}_][\p{L}\p{N}_]*)?"#
-                    return matches(s, "^import\\s+\(names)(?:\\s*,\\s*\(names))*\\s*$") ||
-                        matches(s, "^from\\s+[\\p{L}\\p{N}_.]+\\s+import\\s+(?:\\*|\(names)(?:\\s*,\\s*\(names))*|\\(\\s*\(names)(?:\\s*,\\s*\(names))*\\s*,?\\s*\\))\\s*$")
-                case "rs":
-                    return matches(s, #"^(?:pub(?:\([^)]*\))?\s+)?use\s+[\p{L}\p{N}_:\s{},*]+;$"#) && balanced(s)
-                default:
-                    return matches(s, #"^import\s+(?:(?:type\s+)?[\p{L}\p{N}_$*,{}\s]+\s+from\s+)?(?:"[^"\n]+"|'[^'\n]+')\s*;?$"#) && balanced(s)
-                }
-            }
-            let prefix = (statement.hasPrefix("import") && matches(statement, #"^import(?:\s|\()"#)) ||
-                (["kt", "kts", "java", "go"].contains(ext) && statement.hasPrefix("package") && matches(statement, #"^package\s"#)) ||
-                (["py", "pyi"].contains(ext) && statement.hasPrefix("from") && matches(statement, #"^from\s"#)) ||
-                (ext == "rs" && (statement.hasPrefix("use") || statement.hasPrefix("pub")))
-            if prefix {
-                // Only continue a statement that explicitly opens an import list.
-                if !complete(statement) && (statement.contains("{") || statement.contains("(")) {
-                    while end + 1 < lines.count && end - start < 200 && statement.count < 32_768 {
-                        let next = lines[end + 1].text.trimmingCharacters(in: .whitespaces)
-                        guard next.utf16.count <= 32_768,
-                              !next.contains("//"), !next.contains("#"),
-                              !next.contains("="), !next.contains(";") || next.hasSuffix(";") else { break }
-                        end += 1; statement += "\n" + next
-                        if complete(statement) { break }
-                        if balanced(statement) { break }
-                    }
-                }
-                if complete(statement) {
-                    for line in lines[start...end] {
-                        if let number = side == .old ? line.oldNumber : line.newNumber { numbers.insert(number) }
-                    }
-                    i = end + 1; continue
-                }
-            }
-            i += 1
-        }
-        return numbers
-    }
-
-    private static func balanced(_ text: String) -> Bool {
-        var stack: [Character] = []
-        var quote: Character?
-        for c in text {
-            if let q = quote { if c == q { quote = nil }; continue }
-            if c == "\"" || c == "'" { quote = c; continue }
-            if c == "{" || c == "(" { stack.append(c) }
-            if c == "}" || c == ")" {
-                guard stack.popLast() == (c == "}" ? "{" : "(") else { return false }
-            }
-        }
-        return stack.isEmpty && quote == nil
+        return includingWhitespace(numbers, lines: lines, side: .new)
     }
 }
 
