@@ -130,7 +130,7 @@ public enum ReviewExport {
     public static func markdown(snapshot: ReviewSnapshot, progress: ReviewProgress) -> String? {
         guard !progress.comments.isEmpty else { return nil }
         var header = "# Human Review of \(snapshot.title)\n\nRepo: \(snapshot.request.repository). " +
-            "Compared \(snapshot.baseRevision) → \(snapshot.targetRevision ?? "Working tree")"
+            "Compared \(ComparisonRequest.displayRef(snapshot.baseRevision)) → \(snapshot.targetRevision.map(ComparisonRequest.displayRef) ?? "Working tree")"
         if let url = snapshot.request.pullRequestURL { header += "\nPR: \(url)" }
         var sections = [header]
         let fingerprints = Dictionary(uniqueKeysWithValues: snapshot.files.map { ($0.path, $0.fingerprint) })

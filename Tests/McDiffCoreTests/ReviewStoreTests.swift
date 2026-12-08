@@ -280,13 +280,17 @@ final class ReviewStoreTests: XCTestCase {
     func testPullRequestExportIncludesSourceAndResolvedComparison() throws {
         let request = ComparisonRequest(repository: "/checkout", base: "base", target: "head",
                                         pullRequestURL: "https://github.com/owner/repo/pull/7")
+        let base = "abcdef01" + String(repeating: "a", count: 32)
+        let head = "12345678" + String(repeating: "b", count: 56)
         let snapshot = ReviewSnapshot(request: request, identity: "pr", title: "owner/repo #7",
-                                      baseRevision: "resolved-base", targetRevision: "resolved-head", files: [])
+                                      baseRevision: base, targetRevision: head, files: [])
         let progress = ReviewProgress(comments: [.init(path: "file.swift", side: .new, startLine: 1, endLine: 1,
                                                        text: "Review feedback", fingerprint: "head")])
         let markdown = try XCTUnwrap(ReviewExport.markdown(snapshot: snapshot, progress: progress))
         XCTAssertTrue(markdown.contains("# Human Review of owner/repo #7"))
-        XCTAssertTrue(markdown.contains("Compared resolved-base → resolved-head"))
+        XCTAssertTrue(markdown.contains("Compared abcdef01 → 12345678\n"))
+        XCTAssertFalse(markdown.contains(base))
+        XCTAssertFalse(markdown.contains(head))
         XCTAssertTrue(markdown.contains("PR: https://github.com/owner/repo/pull/7"))
         XCTAssertTrue(markdown.contains("## file.swift · 1 (stale location)\n\nReview feedback"))
     }

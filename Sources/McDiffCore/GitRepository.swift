@@ -83,7 +83,7 @@ public struct GitRepository: Sendable {
         if let url = request.pullRequestURL {
             let pr = try GitHubPR.parse(url)
             title = "\(pr.repositoryKey) #\(pr.number)" + (request.pullRequestTitle.map { " \($0)" } ?? "")
-        } else { title = "\(request.base) → \(request.target ?? "Working tree")" }
+        } else { title = request.displayRange }
         return ReviewSnapshot(request: request, identity: identity,
                               title: title,
                               baseRevision: base, targetRevision: target, files: files, warning: warning)
