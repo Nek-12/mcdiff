@@ -17,6 +17,7 @@ final class GitHubSignInController: NSWindowController, NSWindowDelegate {
     private let spinner = NSProgressIndicator()
     private var continueButton: NSButton!
     private var retryButton: NSButton!
+    private var localButton: NSButton!
 
     init(client: GitHubClient, onSignedIn: @escaping (GitHubUser) -> Void,
          onCancelled: @escaping () -> Void = {},
@@ -27,7 +28,7 @@ final class GitHubSignInController: NSWindowController, NSWindowDelegate {
         self.onCancelled = onCancelled
         self.pasteboard = pasteboard
         self.openBrowser = openBrowser
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 460, height: 230),
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 245),
                               styleMask: [.titled], backing: .buffered, defer: false)
         super.init(window: window)
         window.title = "Sign in to GitHub"
@@ -45,12 +46,14 @@ final class GitHubSignInController: NSWindowController, NSWindowDelegate {
         continueButton.keyEquivalent = "\r"
         retryButton = Style.button("Retry", target: self, action: #selector(requestCode))
         retryButton.toolTip = "Request a fresh GitHub sign-in code"
+        localButton = Style.button("Use GitHub CLI", target: self, action: #selector(useLocalAccount))
+        localButton.toolTip = "Use the local GitHub token or the active gh account for github.com"
         let cancel = Style.button("", icon: .close, target: self, action: #selector(cancelSignIn))
         cancel.toolTip = "Cancel GitHub sign-in"
         cancel.keyEquivalent = "\u{1b}"
         let heading = Style.stack([title, Style.spacer(), cancel])
         let feedback = Style.stack([spinner, status])
-        let actions = Style.stack([Style.spacer(), retryButton, continueButton])
+        let actions = Style.stack([localButton, Style.spacer(), retryButton, continueButton])
         let content = Style.stack([heading, code, expiry, feedback, Style.spacer(), actions],
                                   orientation: .vertical, spacing: 12)
         let root = NSView()
@@ -113,9 +116,22 @@ final class GitHubSignInController: NSWindowController, NSWindowDelegate {
             return
         }
         setLoading("Code copied. Waiting for you to authorize McDiff on GitHub…")
-        task = Task { [weak self, client] in
+        finishSignIn { [client] in try await client.completeSignIn(authorization) }
+    }
+
+    @objc private func useLocalAccount() {
+        stop()
+        code.stringValue = ""
+        expiry.stringValue = ""
+        setLoading("Checking your local GitHub account…")
+        finishSignIn { [client] in try await client.signInWithGitHubCLI() }
+    }
+
+    private func finishSignIn(_ operation: @escaping () async throws -> GitHubUser) {
+        localButton.isEnabled = false
+        task = Task { [weak self] in
             do {
-                let user = try await client.completeSignIn(authorization)
+                let user = try await operation()
                 try Task.checkCancellation()
                 guard let self else { return }
                 self.task = nil
@@ -144,6 +160,7 @@ final class GitHubSignInController: NSWindowController, NSWindowDelegate {
         spinner.stopAnimation(nil)
         status.stringValue = message
         status.textColor = .systemRed
+        localButton.isEnabled = true
         continueButton.isEnabled = false
         retryButton.isHidden = false
         Style.animateStateChange(window?.contentView)

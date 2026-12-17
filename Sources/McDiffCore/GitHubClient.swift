@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 public enum GitHubError: Error, LocalizedError, Sendable, Equatable {
     case unauthenticated
@@ -32,8 +33,10 @@ public enum GitHubError: Error, LocalizedError, Sendable, Equatable {
 }
 
 public struct GitHubUser: Decodable, Sendable, Equatable {
+    public enum SignInMethod: Sendable { case deviceCode, githubCLI, environment }
     public let login: String
     public let avatarURL: URL?
+    public fileprivate(set) var signInMethod: SignInMethod = .deviceCode
     private enum CodingKeys: String, CodingKey {
         case login
         case avatarURL = "avatarUrl"
@@ -54,6 +57,8 @@ public actor GitHubClient {
     private let clientID: String
     private let session: URLSession
     private let credentials: any GitHubCredentialStore
+    private let localAuth: GitHubLocalAuth?
+    private var localFingerprint: SHA256.Digest?
     private var generation = UUID()
     private var authorizationID: UUID?
     private var completingAuthorization = false
@@ -62,12 +67,14 @@ public actor GitHubClient {
     private let sleep: @Sendable (TimeInterval) async throws -> Void
 
     public init(clientID: String, session: URLSession? = nil,
-                credentials: any GitHubCredentialStore = KeychainGitHubCredentialStore()) {
-        self.init(clientID: clientID, session: session, credentials: credentials, clock: { Date() },
+                credentials: any GitHubCredentialStore = KeychainGitHubCredentialStore(),
+                localAuth: GitHubLocalAuth? = nil) {
+        self.init(clientID: clientID, session: session, credentials: credentials, localAuth: localAuth, clock: { Date() },
                   sleep: { try await Task.sleep(for: .seconds($0)) })
     }
 
     init(clientID: String, session: URLSession?, credentials: any GitHubCredentialStore,
+         localAuth: GitHubLocalAuth? = nil,
          clock: @escaping @Sendable () -> Date,
          sleep: @escaping @Sendable (TimeInterval) async throws -> Void) {
         self.clientID = clientID
@@ -83,13 +90,39 @@ public actor GitHubClient {
             self.session = URLSession(configuration: configuration)
         }
         self.credentials = credentials
+        self.localAuth = localAuth
         self.clock = clock
         self.sleep = sleep
     }
 
     public func currentUser() async throws -> GitHubUser? {
-        guard try loadCredential() != nil else { return nil }
-        return try await user(token: accessToken())
+        let choice = localAuth?.choice() ?? .automatic
+        guard choice != .signedOut else { return nil }
+        if choice == .automatic, try loadCredential() != nil {
+            return try await user(token: accessToken())
+        }
+        return try await localUser(remember: false)
+    }
+
+    public func signInWithGitHubCLI() async throws -> GitHubUser {
+        guard let user = try await localUser(remember: true) else {
+            throw GitHubError.credentials("No local GitHub sign-in found. Run gh auth login for github.com or sign in with a code.")
+        }
+        return user
+    }
+
+    private func localUser(remember: Bool) async throws -> GitHubUser? {
+        let previous = generation
+        guard let credential = try await localAuth?.credential() else { return nil }
+        try Task.checkCancellation()
+        guard previous == generation else { throw CancellationError() }
+        var identity = try await user(token: credential.token)
+        identity.signInMethod = credential.method
+        try Task.checkCancellation()
+        resetSession()
+        localFingerprint = SHA256.hash(data: Data(credential.token.utf8))
+        if remember { localAuth?.remember(.local) }
+        return identity
     }
 
     public func beginSignIn() async throws -> GitHubDeviceAuthorization {
@@ -145,9 +178,8 @@ public actor GitHubClient {
             try Task.checkCancellation()
             guard authorizationID == authorization.id else { throw CancellationError() }
             try credentials.save(JSONEncoder().encode(credential))
-            generation = UUID()
-            refresh?.task.cancel()
-            refresh = nil
+            resetSession()
+            localAuth?.remember(.automatic)
             return user
         }
         throw GitHubError.expiredAuthorization
@@ -156,6 +188,12 @@ public actor GitHubClient {
     public func signOut() throws {
         // Do not report success if Keychain could not remove the durable credential.
         try credentials.save(nil)
+        resetSession()
+        localAuth?.remember(.signedOut)
+    }
+
+    private func resetSession() {
+        localFingerprint = nil
         generation = UUID()
         authorizationID = nil
         completingAuthorization = false
@@ -209,6 +247,18 @@ public actor GitHubClient {
 
     private func accessToken() async throws -> String {
         try Task.checkCancellation()
+        if let localFingerprint {
+            // A gh account switch must never mix another account's pages into this inbox.
+            let previous = generation
+            let token = try await localAuth?.credential()?.token
+            try Task.checkCancellation()
+            guard previous == generation else { throw CancellationError() }
+            guard let token, SHA256.hash(data: Data(token.utf8)) == localFingerprint else {
+                throw GitHubError.unauthenticated
+            }
+            return token
+        }
+        guard (localAuth?.choice() ?? .automatic) == .automatic else { throw GitHubError.unauthenticated }
         guard let credential = try loadCredential() else { throw GitHubError.unauthenticated }
         guard let expiry = credential.expiresAt, expiry <= clock().addingTimeInterval(30) else { return credential.accessToken }
         guard let refreshToken = credential.refreshToken,
@@ -252,6 +302,9 @@ public actor GitHubClient {
     }
 
     private func api<T: Decodable>(path: String, token: String, query: [URLQueryItem] = []) async throws -> T {
+        guard !token.isEmpty, token.utf8.allSatisfy({ (33...126).contains($0) }) else {
+            throw GitHubError.unauthenticated
+        }
         var url = URLComponents()
         url.scheme = "https"
         url.host = "api.github.com"

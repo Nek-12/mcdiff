@@ -34,7 +34,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         editItem.submenu = edit; menu.addItem(editItem)
         NSApp.mainMenu = menu
         controller = ReviewWindowController(github: GitHubClient(
-            clientID: Bundle.main.object(forInfoDictionaryKey: "GitHubOAuthClientID") as? String ?? ""))
+            clientID: Bundle.main.object(forInfoDictionaryKey: "GitHubOAuthClientID") as? String ?? "",
+            localAuth: .system))
         controller?.showWindow(nil)
         NSApp.activate(ignoringOtherApps: true)
         controller?.start()
