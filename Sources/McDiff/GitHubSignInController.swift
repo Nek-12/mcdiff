@@ -10,14 +10,15 @@ final class GitHubSignInController: NSWindowController, NSWindowDelegate {
     private let pasteboard: NSPasteboard
     private let openBrowser: (URL) -> Bool
     private var task: Task<Void, Never>?
+    private var expiryTask: Task<Void, Never>?
     private var authorization: GitHubDeviceAuthorization?
-    private let code = Style.label("", size: 24, weight: .semibold)
-    private let expiry = Style.label("", size: 12, color: .secondaryLabelColor)
-    private let status = NSTextField(wrappingLabelWithString: "")
+    private let code = Style.label("")
+    private let detail = Style.label("", size: 15, weight: .medium)
+    private let message = NSTextField(wrappingLabelWithString: "")
     private let spinner = NSProgressIndicator()
-    private var continueButton: NSButton!
-    private var retryButton: NSButton!
-    private var localButton: NSButton!
+    private static let continueTitle = "Copy code & continue"
+    private lazy var primary = Style.accountButton(Self.continueTitle, icon: .copy, target: self, action: #selector(continueSignIn))
+    private lazy var local = Style.accountButton("Use GitHub CLI", icon: .terminal, target: self, action: #selector(useLocalAccount))
 
     init(client: GitHubClient, onSignedIn: @escaping (GitHubUser) -> Void,
          onCancelled: @escaping () -> Void = {},
@@ -28,45 +29,80 @@ final class GitHubSignInController: NSWindowController, NSWindowDelegate {
         self.onCancelled = onCancelled
         self.pasteboard = pasteboard
         self.openBrowser = openBrowser
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 245),
-                              styleMask: [.titled], backing: .buffered, defer: false)
+        let window = NSWindow(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: false)
         super.init(window: window)
         window.title = "Sign in to GitHub"
         window.delegate = self
-        let title = Style.label("Sign in to GitHub", size: 20, weight: .semibold)
-        code.isSelectable = true
-        code.font = .monospacedSystemFont(ofSize: 24, weight: .semibold)
-        status.font = .systemFont(ofSize: 12)
-        status.isSelectable = true
-        spinner.style = .spinning
-        spinner.controlSize = .small
-        spinner.isDisplayedWhenStopped = false
-        continueButton = Style.button("Copy code & continue", target: self, action: #selector(continueSignIn))
-        continueButton.toolTip = "Copy the sign-in code and open GitHub in your browser"
-        continueButton.keyEquivalent = "\r"
-        retryButton = Style.button("Retry", target: self, action: #selector(requestCode))
-        retryButton.toolTip = "Request a fresh GitHub sign-in code"
-        localButton = Style.button("Use GitHub CLI", target: self, action: #selector(useLocalAccount))
-        localButton.toolTip = "Use the local GitHub token or the active gh account for github.com"
-        let cancel = Style.button("", icon: .close, target: self, action: #selector(cancelSignIn))
-        cancel.toolTip = "Cancel GitHub sign-in"
-        cancel.keyEquivalent = "\u{1b}"
-        let heading = Style.stack([title, Style.spacer(), cancel])
-        let feedback = Style.stack([spinner, status])
-        let actions = Style.stack([localButton, Style.spacer(), retryButton, continueButton])
-        let content = Style.stack([heading, code, expiry, feedback, Style.spacer(), actions],
-                                  orientation: .vertical, spacing: 12)
-        let root = NSView()
-        window.contentView = root
-        Style.pin(content, in: root, inset: 24)
-        for child in [heading, feedback, actions] {
-            child.widthAnchor.constraint(equalTo: content.widthAnchor).isActive = true
-        }
-        continueButton.isEnabled = false
-        retryButton.isHidden = true
+        configureSheet(window)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    private func configureSheet(_ window: NSWindow) {
+        let root = NSView()
+        window.contentView = root
+        let cancel = Style.button("", target: self, action: #selector(cancelSignIn))
+        cancel.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: nil)
+        cancel.imagePosition = .imageOnly
+        cancel.symbolConfiguration = .init(pointSize: 11, weight: .semibold)
+        cancel.borderShape = .circle
+        cancel.tintProminence = .none
+        cancel.toolTip = "Cancel GitHub sign-in"
+        cancel.setAccessibilityLabel("Cancel GitHub sign-in")
+        cancel.keyEquivalent = "\u{1b}"
+        cancel.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(cancel)
+
+        let icon = NSImageView(image: NSApp.applicationIconImage)
+        icon.imageScaling = .scaleProportionallyUpOrDown
+        let title = Style.label(window.title, size: 21, weight: .semibold)
+        let hint = Style.label("Use a one-time code or your local account.", color: .secondaryLabelColor)
+        let heading = Style.stack([icon, title, hint], orientation: .vertical, spacing: 6)
+        heading.alignment = .centerX
+
+        let panel = SignInCodePanel()
+        code.isSelectable = true
+        code.alignment = .center
+        code.setAccessibilityLabel("GitHub sign-in code")
+        message.font = .systemFont(ofSize: 13)
+        message.alignment = .center
+        message.isSelectable = true
+        spinner.style = .spinning
+        spinner.controlSize = .small
+        spinner.isDisplayedWhenStopped = false
+        let feedback = Style.stack([spinner, code, detail, message], orientation: .vertical, spacing: 6)
+        feedback.alignment = .centerX
+        feedback.detachesHiddenViews = true
+        feedback.translatesAutoresizingMaskIntoConstraints = false
+        panel.addSubview(feedback)
+
+        primary.keyEquivalent = "\r"
+        primary.tintProminence = .primary
+        local.toolTip = "Use the local GitHub token or the active gh account for github.com"
+        let actions = Style.stack([primary, local], orientation: .vertical, spacing: 10)
+        let content = Style.stack([heading, panel, actions], orientation: .vertical, spacing: 20)
+        content.alignment = .centerX
+        Style.pin(content, in: root, inset: 24)
+        NSLayoutConstraint.activate([
+            cancel.topAnchor.constraint(equalTo: root.topAnchor, constant: 14),
+            cancel.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -14),
+            cancel.widthAnchor.constraint(equalTo: cancel.heightAnchor),
+            cancel.heightAnchor.constraint(equalToConstant: 26),
+            icon.widthAnchor.constraint(equalToConstant: 64),
+            icon.heightAnchor.constraint(equalToConstant: 64),
+            content.widthAnchor.constraint(equalToConstant: 324),
+            panel.widthAnchor.constraint(equalTo: content.widthAnchor),
+            panel.heightAnchor.constraint(equalToConstant: 92),
+            feedback.centerXAnchor.constraint(equalTo: panel.centerXAnchor),
+            feedback.centerYAnchor.constraint(equalTo: panel.centerYAnchor),
+            message.widthAnchor.constraint(equalToConstant: 296),
+            code.widthAnchor.constraint(lessThanOrEqualToConstant: 296),
+            primary.widthAnchor.constraint(equalTo: content.widthAnchor),
+            local.widthAnchor.constraint(equalTo: content.widthAnchor)
+        ])
+        setLoading("Getting a sign-in code…")
+        window.setContentSize(root.fittingSize)
+    }
 
     func present(on parent: NSWindow) {
         guard let window, window.sheetParent == nil, !window.isVisible else { return }
@@ -74,29 +110,39 @@ final class GitHubSignInController: NSWindowController, NSWindowDelegate {
         requestCode()
     }
 
-    @objc private func requestCode() {
+    @objc func requestCode() {
         guard task == nil else { return }
-        authorization = nil
-        code.stringValue = ""
-        expiry.stringValue = ""
-        setLoading("Requesting your GitHub sign-in code…")
+        setLoading("Getting a sign-in code…")
         task = Task { [weak self, client] in
             do {
                 let authorization = try await client.beginSignIn()
                 try Task.checkCancellation()
-                guard let self else { return }
-                self.task = nil
-                self.authorization = authorization
-                self.code.stringValue = authorization.userCode
-                self.expiry.stringValue = "Code expires at \(authorization.expiresAt.formatted(date: .omitted, time: .standard))."
-                self.status.stringValue = ""
-                self.spinner.stopAnimation(nil)
-                self.continueButton.isEnabled = true
-                Style.animateStateChange(self.window?.contentView)
+                self?.showCode(authorization)
             } catch {
                 guard !Task.isCancelled else { return }
                 self?.showError(error.localizedDescription)
             }
+        }
+    }
+
+    private func showCode(_ authorization: GitHubDeviceAuthorization) {
+        task = nil
+        self.authorization = authorization
+        code.attributedStringValue = NSAttributedString(string: authorization.userCode, attributes: [
+            .font: NSFont.monospacedSystemFont(ofSize: 28, weight: .semibold), .kern: 2, .foregroundColor: NSColor.labelColor
+        ])
+        detail.stringValue = "Code expires at \(authorization.expiresAt.formatted(date: .omitted, time: .shortened))"
+        code.isHidden = false
+        detail.isHidden = false
+        message.isHidden = true
+        spinner.stopAnimation(nil)
+        spinner.isHidden = true
+        primary.isEnabled = true
+        Style.animateStateChange(window?.contentView)
+        expiryTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(max(0, authorization.expiresAt.timeIntervalSinceNow)))
+            guard !Task.isCancelled else { return }
+            self?.showError("This code has expired. Request a new code to continue.")
         }
     }
 
@@ -115,27 +161,25 @@ final class GitHubSignInController: NSWindowController, NSWindowDelegate {
             showError("GitHub couldn’t open in your browser. Check your default browser, then retry.")
             return
         }
-        setLoading("Code copied. Waiting for you to authorize McDiff on GitHub…")
+        expiryTask?.cancel()
+        detail.stringValue = "Code copied. Waiting for GitHub…"
+        primary.isEnabled = false
         finishSignIn { [client] in try await client.completeSignIn(authorization) }
     }
 
     @objc private func useLocalAccount() {
         stop()
-        code.stringValue = ""
-        expiry.stringValue = ""
         setLoading("Checking your local GitHub account…")
         finishSignIn { [client] in try await client.signInWithGitHubCLI() }
     }
 
     private func finishSignIn(_ operation: @escaping () async throws -> GitHubUser) {
-        localButton.isEnabled = false
+        local.isEnabled = false
         task = Task { [weak self] in
             do {
                 let user = try await operation()
                 try Task.checkCancellation()
                 guard let self else { return }
-                self.task = nil
-                self.authorization = nil
                 self.completed = true
                 self.close()
                 self.onSignedIn(user)
@@ -146,31 +190,46 @@ final class GitHubSignInController: NSWindowController, NSWindowDelegate {
         }
     }
 
-    private func setLoading(_ message: String) {
-        status.stringValue = message
-        status.textColor = .secondaryLabelColor
+    private func setLoading(_ text: String) {
+        code.isHidden = true
+        detail.isHidden = true
+        message.isHidden = false
+        message.stringValue = text
+        message.textColor = .secondaryLabelColor
+        spinner.isHidden = false
         spinner.startAnimation(nil)
-        continueButton.isEnabled = false
-        retryButton.isHidden = true
+        primary.title = Self.continueTitle
+        primary.image = Icons.image(.copy)
+        primary.toolTip = "Copy the sign-in code and open GitHub in your browser"
+        primary.action = #selector(continueSignIn)
+        primary.isEnabled = false
     }
 
-    private func showError(_ message: String) {
-        task = nil
-        authorization = nil
-        spinner.stopAnimation(nil)
-        status.stringValue = message
-        status.textColor = .systemRed
-        localButton.isEnabled = true
-        continueButton.isEnabled = false
-        retryButton.isHidden = false
+    private func showError(_ text: String) {
+        stop()
+        code.isHidden = true
+        detail.isHidden = true
+        message.isHidden = false
+        message.stringValue = text
+        message.textColor = .systemRed
+        local.isEnabled = true
+        primary.title = "Get a new code"
+        primary.image = Icons.image(.refresh)
+        primary.toolTip = "Request a fresh GitHub sign-in code"
+        primary.action = #selector(requestCode)
+        primary.isEnabled = true
         Style.animateStateChange(window?.contentView)
     }
 
     private func stop() {
         task?.cancel()
         task = nil
+        expiryTask?.cancel()
+        expiryTask = nil
         authorization = nil
+        code.stringValue = ""
         spinner.stopAnimation(nil)
+        spinner.isHidden = true
     }
 
     @objc private func cancelSignIn() { close() }
@@ -186,4 +245,12 @@ final class GitHubSignInController: NSWindowController, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) { stop() }
+}
+
+private final class SignInCodePanel: NSView {
+    override func draw(_ dirtyRect: NSRect) {
+        let path = NSBezierPath(roundedRect: bounds, xRadius: 14, yRadius: 14)
+        NSColor.labelColor.withAlphaComponent(0.055).setFill()
+        path.fill()
+    }
 }

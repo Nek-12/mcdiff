@@ -89,15 +89,48 @@ final class HomeIntegrationTests: XCTestCase {
         XCTAssertEqual(change.title, "Sign in with another account…")
         XCTAssertTrue(change.isEnabled)
         XCTAssertNotNil(change.action)
-        // The system symbol placeholder has optical insets. Check the actual photo layout.
-        profile.avatar.image = NSImage(size: NSSize(width: 256, height: 256))
-        profile.view.setFrameSize(profile.preferredContentSize)
-        profile.view.layoutSubtreeIfNeeded()
-        XCTAssertGreaterThanOrEqual(change.frame.width, change.intrinsicContentSize.width)
-        XCTAssertEqual(profile.avatar.frame.size, NSSize(width: 40, height: 40))
-        XCTAssertTrue(profile.view.bounds.contains(change.convert(change.bounds, to: profile.view)))
         XCTAssertNil(window.attachedSheet)
         XCTAssertFalse(window.isVisible)
+    }
+
+    @MainActor
+    func testProfileKeepsLongLoginAndAccountButtonCenteredWhenPhotoLoads() throws {
+        _ = NSApplication.shared
+        let name = String(repeating: "w", count: 39)
+        let user = try JSONDecoder().decode(GitHubUser.self, from: Data(#"{"login":"\#(name)"}"#.utf8))
+        var switches = 0
+        let profile = GitHubProfileController(user: user) { switches += 1 }
+        let view = try XCTUnwrap(profile.view)
+        view.setFrameSize(profile.preferredContentSize)
+        let fields = descendants(view).compactMap { $0 as? NSTextField }
+        let login = try XCTUnwrap(fields.first { $0.stringValue == "@\(name)" })
+        let method = try XCTUnwrap(fields.first { $0.stringValue == "Signed in with a device code" })
+        let change = try XCTUnwrap(descendants(view).compactMap { $0 as? NSButton }.first)
+        XCTAssertEqual(login.toolTip, login.stringValue)
+        XCTAssertEqual(change.borderShape, .capsule)
+        XCTAssertNotNil(change.image)
+        for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+            view.appearance = NSAppearance(named: appearance)
+            for image in [Icons.image(.account), NSImage(size: NSSize(width: 256, height: 256))] {
+                profile.avatar.image = image
+                view.layoutSubtreeIfNeeded()
+                let frames = [profile.avatar, login, method, change].map { $0.convert($0.bounds, to: view) }
+                for frame in frames {
+                    XCTAssertTrue(view.bounds.contains(frame))
+                    XCTAssertEqual(frame.midX, view.bounds.midX, accuracy: 1)
+                }
+                for (above, below) in zip(frames, frames.dropFirst()) {
+                    XCTAssertGreaterThan(above.minY, below.maxY)
+                }
+                XCTAssertGreaterThanOrEqual(change.frame.width, change.intrinsicContentSize.width)
+                XCTAssertGreaterThanOrEqual(change.frame.height, 40)
+                XCTAssertGreaterThanOrEqual(method.frame.width, method.intrinsicContentSize.width)
+            }
+        }
+        XCTAssertEqual(profile.avatar.frame.size, NSSize(width: 64, height: 64))
+        XCTAssertEqual(switches, 0)
+        change.performClick(nil)
+        XCTAssertEqual(switches, 1)
     }
 
     @MainActor
@@ -111,9 +144,9 @@ final class HomeIntegrationTests: XCTestCase {
         let content = try XCTUnwrap(window.contentView)
         let controls = descendants(content).compactMap { $0 as? NSButton }
         let cli = try XCTUnwrap(controls.first { $0.title == "Use GitHub CLI" })
-        let retry = try XCTUnwrap(controls.first { $0.title == "Retry" })
+        let retry = try XCTUnwrap(controls.first { $0.title == "Copy code & continue" })
         cli.performClick(nil)
-        await waitFor { !retry.isHidden }
+        await waitFor { retry.title == "Get a new code" && retry.isEnabled }
         XCTAssertTrue(cli.isEnabled)
         XCTAssertTrue(descendants(content).compactMap { $0 as? NSTextField }
             .contains { $0.stringValue.contains("gh auth login") })

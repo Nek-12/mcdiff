@@ -15,26 +15,29 @@ final class GitHubProfileController: NSViewController {
         case .environment: method = "Signed in with an environment token"
         case .deviceCode: method = "Signed in with a device code"
         }
-        let login = Style.label("@\(user.login)", size: 15, weight: .semibold)
-        login.lineBreakMode = .byTruncatingTail
+        let login = Style.label("@\(user.login)", size: 19, weight: .semibold)
+        login.alignment = .center
         login.toolTip = login.stringValue
-        let detail = Style.label(method, size: 12, color: .secondaryLabelColor)
-        let identity = Style.stack([login, detail], orientation: .vertical, spacing: 3)
+        let detail = Style.label(method, color: .secondaryLabelColor)
+        let identity = Style.stack([login, detail], orientation: .vertical, spacing: 4)
+        identity.alignment = .centerX
+        let avatarSize: CGFloat = 64
         avatar.imageScaling = .scaleProportionallyUpOrDown
         avatar.wantsLayer = true
-        avatar.layer?.cornerRadius = 20
+        avatar.layer?.cornerRadius = avatarSize / 2
         avatar.layer?.masksToBounds = true
-        let header = Style.stack([avatar, identity], spacing: 12)
-        let change = Style.button("Sign in with another account…", target: self, action: #selector(switchAccount))
-        let content = Style.stack([header, change], orientation: .vertical, spacing: 16)
+        let change = Style.accountButton("Sign in with another account…", icon: .addAccount,
+                                         target: self, action: #selector(switchAccount))
+        let content = Style.stack([avatar, identity, change], orientation: .vertical, spacing: 12)
+        content.alignment = .centerX
+        content.setCustomSpacing(20, after: identity)
         view = NSView()
-        Style.pin(content, in: view, inset: 16)
+        Style.pin(content, in: view, inset: 20)
         NSLayoutConstraint.activate([
-            avatar.widthAnchor.constraint(equalToConstant: 40),
-            avatar.heightAnchor.constraint(equalToConstant: 40),
-            content.widthAnchor.constraint(greaterThanOrEqualToConstant: 252),
-            content.widthAnchor.constraint(lessThanOrEqualToConstant: 380),
-            header.widthAnchor.constraint(lessThanOrEqualTo: content.widthAnchor),
+            avatar.widthAnchor.constraint(equalToConstant: avatarSize),
+            avatar.heightAnchor.constraint(equalToConstant: avatarSize),
+            content.widthAnchor.constraint(equalToConstant: 284),
+            login.widthAnchor.constraint(equalTo: content.widthAnchor),
             change.widthAnchor.constraint(equalTo: content.widthAnchor)
         ])
         preferredContentSize = view.fittingSize

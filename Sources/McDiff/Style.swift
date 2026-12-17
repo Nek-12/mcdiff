@@ -22,6 +22,14 @@ enum Style {
         if let icon { button.image = Icons.image(icon); button.imagePosition = title.isEmpty ? .imageOnly : .imageLeading }
         return button
     }
+    static func accountButton(_ title: String, icon: Icons.Symbol, target: AnyObject, action: Selector) -> NSButton {
+        let button = button(title, icon: icon, target: target, action: action)
+        button.controlSize = .large
+        button.borderShape = .capsule
+        button.font = .systemFont(ofSize: 15, weight: .medium)
+        button.heightAnchor.constraint(equalToConstant: 42).isActive = true
+        return button
+    }
     static func animateStateChange(_ view: NSView?) {
         guard let view, view.window?.isVisible == true else { return }
         view.wantsLayer = true
@@ -58,6 +66,8 @@ enum Icons {
         case home = "house"
         case refresh = "arrow.clockwise"
         case account = "person.crop.circle"
+        case addAccount = "person.badge.plus"
+        case terminal = "terminal"
         case folder = "folder"
         case recents = "clock.arrow.circlepath"
         case comment = "bubble"
