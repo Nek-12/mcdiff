@@ -9,6 +9,7 @@ final class ReviewWindowController: NSWindowController, NSTableViewDataSource, N
     private(set) var screen: Screen = .home
     private enum Account { case checking, signedOut, signedIn(GitHubUser), failed }
     private var account: Account = .checking
+    private(set) var accountPopover: NSPopover?
     private var accountTask: Task<Void, Never>?
     private var signInSheet: GitHubSignInController?
     private var pendingPR: String?
@@ -525,8 +526,8 @@ final class ReviewWindowController: NSWindowController, NSTableViewDataSource, N
             try self.installReview(review, previousPath: previousPath, mapping: (pr.repositoryKey.lowercased(), local))
         }, failureAction: { [weak self] error in
             if case GitHubError.unauthenticated = error {
+                self?.setAccount(.signedOut)
                 return ("Sign in", {
-                    self?.setAccount(.signedOut)
                     self?.pendingPR = pr.url
                     self?.signIn()
                 })
@@ -1045,6 +1046,8 @@ final class ReviewWindowController: NSWindowController, NSTableViewDataSource, N
     private func setAccount(_ value: Account) {
         account = value
         avatarTask?.cancel()
+        accountPopover?.close()
+        accountPopover = nil
         let item = toolbarItems[.init("account")]
         item?.image = Icons.image(.account)
         setActivity(.account, active: false)
@@ -1059,8 +1062,16 @@ final class ReviewWindowController: NSWindowController, NSTableViewDataSource, N
             item?.label = "Sign in to GitHub"
             home.setUnavailable("Sign in to GitHub to see your open pull requests.", clearResults: true)
         case .signedIn(let user):
-            item?.label = "Sign in to GitHub (\(user.login))"
-            loadAvatar(user)
+            item?.label = "GitHub account (@\(user.login))"
+            let profile = GitHubProfileController(user: user) { [weak self] in
+                self?.accountPopover?.close()
+                self?.signIn()
+            }
+            let popover = NSPopover()
+            popover.behavior = .transient
+            popover.contentViewController = profile
+            accountPopover = popover
+            loadAvatar(user, profile: profile)
             home.setUnavailable(nil, clearResults: true)
             home.refresh()
         case .failed:
@@ -1073,19 +1084,25 @@ final class ReviewWindowController: NSWindowController, NSTableViewDataSource, N
         guard accountTask == nil, !busy, window?.attachedSheet == nil, settleDraft() else { return }
         switch account {
         case .checking: break
-        case .signedOut, .failed, .signedIn: signIn()
+        case .signedOut, .failed: signIn()
+        case .signedIn:
+            guard let item = toolbarItems[.init("account")], let accountPopover else { return }
+            if accountPopover.isShown { accountPopover.close() }
+            else { accountPopover.show(relativeTo: item) }
         }
     }
 
-    private func loadAvatar(_ user: GitHubUser) {
+    private func loadAvatar(_ user: GitHubUser, profile: GitHubProfileController) {
         guard let url = user.avatarURL, url.scheme == "https" else { return }
-        avatarTask = Task { [weak self] in
+        avatarTask = Task { [weak self, weak profile] in
             do {
                 let (data, response) = try await URLSession.shared.data(from: url)
                 try Task.checkCancellation()
                 guard let response = response as? HTTPURLResponse, response.statusCode == 200,
                       let image = NSImage(data: data) else { throw GitHubError.invalidResponse }
-                self?.toolbarItems[.init("account")]?.image = Self.toolbarAvatar(from: image)
+                let avatar = Self.toolbarAvatar(from: image)
+                self?.toolbarItems[.init("account")]?.image = avatar
+                profile?.avatar.image = image
             } catch is CancellationError {
             } catch {
                 NSLog("Could not load GitHub avatar: %@", error.localizedDescription)

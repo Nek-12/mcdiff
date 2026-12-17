@@ -1,8 +1,8 @@
 import McDiffCore
 import Foundation
 
-func testGitHubClient() -> GitHubClient {
-    GitHubClient(clientID: "test", credentials: TestGitHubCredentials())
+func testGitHubClient(session: URLSession? = nil) -> GitHubClient {
+    GitHubClient(clientID: "test", session: session, credentials: TestGitHubCredentials())
 }
 
 private final class TestGitHubCredentials: GitHubCredentialStore, @unchecked Sendable {

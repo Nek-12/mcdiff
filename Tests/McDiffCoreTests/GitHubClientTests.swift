@@ -3,6 +3,124 @@ import XCTest
 @testable import McDiffCore
 
 final class GitHubClientTests: XCTestCase {
+    func testLocalSignInUsesRESTForInboxAndDiffWithoutSavingToken() async throws {
+        let local = LocalAccount()
+        let (client, transport, store) = makeClient(clientID: "", local: local)
+        let sha = String(repeating: "a", count: 40)
+        transport.responses = [.json(#"{"login":"local"}"#), .json(#"{"login":"local"}"#),
+                               .json(search(items: item(1))),
+                               .json(#"{"title":"Review","base":{"sha":"\#(sha)"},"head":{"sha":"\#(sha)"}}"#)]
+        let user = try await client.currentUser()
+        XCTAssertEqual(user?.login, "local")
+        XCTAssertEqual(user?.signInMethod, .githubCLI)
+        let page = try await client.pullRequests()
+        let revisions = try await client.revisions(for: XCTUnwrap(page.items.first).pr)
+        XCTAssertEqual(revisions.head, sha)
+        XCTAssertEqual(transport.requests.map { $0.url?.path }, ["/user", "/user", "/search/issues", "/repos/owner/repo/pulls/1"])
+        for request in transport.requests {
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer cli-test")
+        }
+        XCTAssertNil(try store.load())
+        local.token = "another-account"
+        await assertError(.unauthenticated) { _ = try await client.pullRequests() }
+        await assertError(.unauthenticated) { _ = try await client.revisions(for: page.items[0].pr) }
+        XCTAssertEqual(transport.requests.count, 4)
+    }
+
+    func testExplicitLocalSwitchRequiresIdentityAndSurvivesRelaunch() async throws {
+        let local = LocalAccount()
+        let (client, transport, store) = makeClient(signedIn: true, local: local)
+        let previous = try store.load()
+        transport.responses = [.json(#"{"login":"saved"}"#), .json(#"{"login":"invalid user"}"#),
+                               .json(#"{"login":"local"}"#)]
+        let account = try await client.currentUser()
+        XCTAssertEqual(account?.login, "saved")
+        XCTAssertEqual(account?.signInMethod, .deviceCode)
+        XCTAssertEqual(transport.requests.first?.value(forHTTPHeaderField: "Authorization"), "Bearer test-access")
+        await assertError(.invalidResponse) { _ = try await client.signInWithGitHubCLI() }
+        XCTAssertEqual(local.choice, .automatic)
+        let switched = try await client.signInWithGitHubCLI()
+        XCTAssertEqual(switched.login, "local")
+        XCTAssertEqual(switched.signInMethod, .githubCLI)
+        XCTAssertEqual(local.choice, .local)
+        XCTAssertEqual(try store.load(), previous)
+        let (reopened, next, _) = makeClient(signedIn: true, local: local)
+        next.responses = [.json(#"{"login":"local"}"#), .json(device), .json(token), .json(#"{"login":"new"}"#)]
+        _ = try await reopened.currentUser()
+        XCTAssertEqual(next.requests.first?.value(forHTTPHeaderField: "Authorization"), "Bearer cli-test")
+        let code = try await reopened.beginSignIn()
+        let replacement = try await reopened.completeSignIn(code)
+        XCTAssertEqual(replacement.signInMethod, .deviceCode)
+        XCTAssertEqual(local.choice, .automatic)
+        try await reopened.signOut()
+        let signedOut = try await reopened.currentUser()
+        XCTAssertNil(signedOut)
+        XCTAssertEqual(local.choice, .signedOut)
+    }
+
+    func testMissingLocalAccountAndInvalidTokenDoNotStartRequests() async throws {
+        let local = LocalAccount()
+        local.token = nil
+        let (client, transport, _) = makeClient(local: local)
+        let user = try await client.currentUser()
+        XCTAssertNil(user)
+        do { _ = try await client.signInWithGitHubCLI(); XCTFail("Expected sign-in instructions") }
+        catch { XCTAssertTrue(error.localizedDescription.contains("gh auth login")) }
+        local.token = "secret\ninvalid"
+        await assertError(.unauthenticated) { _ = try await client.signInWithGitHubCLI() }
+        XCTAssertTrue(transport.requests.isEmpty)
+    }
+
+    func testSignOutDuringLocalIdentityCheckCannotRestoreLocalSignIn() async throws {
+        let local = LocalAccount()
+        let (client, transport, _) = makeClient(local: local)
+        let gate = GitHubResponseGate()
+        transport.responses = [.json(#"{"login":"local"}"#, gate: gate)]
+        let task = Task { try await client.signInWithGitHubCLI() }
+        await fulfillment(of: [gate.started], timeout: 3)
+        try await client.signOut()
+        gate.release()
+        do { _ = try await task.value; XCTFail("Expected cancellation") }
+        catch is CancellationError {}
+        XCTAssertEqual(local.choice, .signedOut)
+    }
+
+    func testCancellingLocalSwitchKeepsPreviousAccountAndCredentials() async throws {
+        let local = LocalAccount()
+        let (client, transport, store) = makeClient(signedIn: true, local: local)
+        let previous = try store.load()
+        let gate = GitHubResponseGate()
+        transport.responses = [.json(#"{"login":"local"}"#, gate: gate), .json(#"{"login":"saved"}"#)]
+        let task = Task { try await client.signInWithGitHubCLI() }
+        await fulfillment(of: [gate.started], timeout: 3)
+        task.cancel()
+        gate.release()
+        do { _ = try await task.value; XCTFail("Expected cancellation") }
+        catch is CancellationError {}
+        XCTAssertEqual(local.choice, .automatic)
+        XCTAssertEqual(try store.load(), previous)
+        let user = try await client.currentUser()
+        XCTAssertEqual(user?.login, "saved")
+        XCTAssertEqual(transport.requests.last?.value(forHTTPHeaderField: "Authorization"), "Bearer test-access")
+    }
+
+    func testLocalCLIUsesFixedArgumentsAndDiscardsFailedOutput() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        for status in [0, 1] {
+            let script = """
+            #!/bin/sh
+            test "$*" = "auth token --hostname github.com" && test "$GH_PROMPT_DISABLED" = 1 || exit 2
+            echo cli-test
+            echo private-error >&2
+            exit \(status)
+            """
+            try script.write(to: file, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: file.path)
+            XCTAssertEqual(try GitHubLocalAuth.readToken(executable: file.path), status == 0 ? "cli-test" : nil)
+        }
+    }
+
     func testFailedReplacementSignInPreservesCredentials() async throws {
         let (client, transport, store) = makeClient(signedIn: true)
         let previous = try store.load()
@@ -391,13 +509,14 @@ final class GitHubClientTests: XCTestCase {
     private let token = #"{"access_token":"test-access","token_type":"bearer","scope":"repo"}"#
     private let tokenWithRefresh = #"{"access_token":"rotated-access","token_type":"bearer","expires_in":28800,"refresh_token":"rotated-refresh","refresh_token_expires_in":15897600}"#
 
-    private func makeClient(signedIn: Bool = false, clientID: String = "public-test-client") -> (GitHubClient, GitHubTransport, MemoryGitHubCredentials) {
+    private func makeClient(signedIn: Bool = false, clientID: String = "public-test-client",
+                            local: LocalAccount? = nil) -> (GitHubClient, GitHubTransport, MemoryGitHubCredentials) {
         let transport = GitHubTransport()
         let store = MemoryGitHubCredentials()
         if signedIn {
             try! store.save(JSONEncoder().encode(GitHubCredential(accessToken: "test-access", expiresAt: nil, refreshToken: nil, refreshExpiresAt: nil)))
         }
-        let client = GitHubClient(clientID: clientID, session: transport.session(), credentials: store,
+        let client = GitHubClient(clientID: clientID, session: transport.session(), credentials: store, localAuth: local?.provider,
                                   clock: { transport.clock.now }, sleep: { transport.clock.advance($0) })
         return (client, transport, store)
     }
@@ -424,6 +543,15 @@ final class GitHubClientTests: XCTestCase {
         var bytes = [UInt8](repeating: 0, count: 4096)
         let count = stream.read(&bytes, maxLength: bytes.count)
         return count > 0 ? String(decoding: bytes.prefix(count), as: UTF8.self) : ""
+    }
+}
+
+private final class LocalAccount: @unchecked Sendable {
+    var choice = GitHubLocalAuth.Choice.automatic
+    var token: String? = "cli-test"
+    var provider: GitHubLocalAuth {
+        GitHubLocalAuth(choice: { self.choice }, remember: { self.choice = $0 },
+                        credential: { self.token.map { ($0, .githubCLI) } })
     }
 }
 

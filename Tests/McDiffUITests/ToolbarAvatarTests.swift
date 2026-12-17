@@ -6,15 +6,25 @@ import XCTest
 final class ToolbarAvatarTests: XCTestCase {
     @MainActor
     func testAvatarIsCircularAndKeepsItsColor() throws {
-        let avatar = ReviewWindowController.toolbarAvatar(from: sourceImage())
-        let bitmap = NSBitmapImageRep(cgImage: try XCTUnwrap(
-            avatar.cgImage(forProposedRect: nil, context: nil, hints: nil)))
+        func bitmap(_ image: NSImage) throws -> NSBitmapImageRep {
+            NSBitmapImageRep(cgImage: try XCTUnwrap(
+                image.cgImage(forProposedRect: nil, context: nil, hints: nil)))
+        }
+        func center(_ image: NSBitmapImageRep) throws -> NSColor {
+            try XCTUnwrap(image.colorAt(x: image.pixelsWide / 2, y: image.pixelsHigh / 2)?.usingColorSpace(.sRGB))
+        }
+        let source = sourceImage()
+        let avatar = ReviewWindowController.toolbarAvatar(from: source)
+        let result = try bitmap(avatar)
         XCTAssertFalse(avatar.isTemplate)
-        XCTAssertEqual(try XCTUnwrap(bitmap.colorAt(x: 0, y: 0)).alphaComponent, 0)
-        let center = try XCTUnwrap(bitmap.colorAt(x: bitmap.pixelsWide / 2, y: bitmap.pixelsHigh / 2))
-            .usingColorSpace(.deviceRGB)
-        XCTAssertEqual(try XCTUnwrap(center).blueComponent, 1, accuracy: 0.01)
-        XCTAssertEqual(try XCTUnwrap(center).alphaComponent, 1)
+        XCTAssertEqual(try XCTUnwrap(result.colorAt(x: 0, y: 0)).alphaComponent, 0)
+        // Compare both rasterized colors under the same display profile.
+        let expected = try center(bitmap(source))
+        let actual = try center(result)
+        XCTAssertEqual(actual.redComponent, expected.redComponent, accuracy: 0.01)
+        XCTAssertEqual(actual.greenComponent, expected.greenComponent, accuracy: 0.01)
+        XCTAssertEqual(actual.blueComponent, expected.blueComponent, accuracy: 0.01)
+        XCTAssertEqual(actual.alphaComponent, 1)
     }
 
     @MainActor
@@ -49,7 +59,7 @@ final class ToolbarAvatarTests: XCTestCase {
     @MainActor
     private func sourceImage() -> NSImage {
         NSImage(size: NSSize(width: 64, height: 64), flipped: false) { rect in
-            NSColor(deviceRed: 0, green: 0, blue: 1, alpha: 1).setFill()
+            NSColor(srgbRed: 0, green: 0, blue: 1, alpha: 1).setFill()
             rect.fill()
             return true
         }
