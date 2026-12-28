@@ -218,12 +218,15 @@ final class ReviewStoreTests: XCTestCase {
                                             softWrap: true, diffLayout: .unified)
         try store.savePreferences(preferences)
         let restored = try ReviewStore(directory: directory).loadPreferences()
+        XCTAssertEqual(restored.prScope, .all)
         XCTAssertEqual(restored.diffLayout, .unified)
         XCTAssertTrue(restored.softWrap)
         XCTAssertFalse(restored.filters.tests)
         XCTAssertEqual(restored.repositoryMappings, preferences.repositoryMappings)
         preferences.diffLayout = .split
+        preferences.prScope = .assigned
         try store.savePreferences(preferences)
+        XCTAssertEqual(try ReviewStore(directory: directory).loadPreferences().prScope, .assigned)
         XCTAssertEqual(try store.loadPreferences().diffLayout, .split)
     }
     func testWrappingPreferenceRoundTripsAndMissingSettingKeepsExistingContent() throws {

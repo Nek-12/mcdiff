@@ -93,10 +93,29 @@ final class PRHomeTests: XCTestCase {
     }
 
     @MainActor
+    func testAssignedFilterKeepsSearchAndRollsBackOnSaveFailure() async throws {
+        _ = NSApplication.shared
+        let home = PRHomeController { query, page in
+            try Self.page(page, count: query.scope == .assigned && query.text == "fix" ? 2 : 1)
+        }
+        home.searchItem.searchField.stringValue = "fix"
+        home.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
+        await waitFor { home.inbox.count == 1 && !home.isLoading }
+        home.scopeItem.selectedIndex = 2
+        home.scopeChanged()
+        await waitFor { home.inbox.count == 2 && !home.isLoading }
+        home.saveScope = { _ in false }
+        home.scopeItem.selectedIndex = 1
+        home.scopeChanged()
+        XCTAssertEqual(home.scopeItem.selectedIndex, 2)
+        XCTAssertEqual(home.inbox.count, 2)
+    }
+
+    @MainActor
     func testSearchUsesServerAndClearsOldListImmediately() async throws {
         _ = NSApplication.shared
         let home = PRHomeController { query, number in
-            if query == "remote search" { return try Self.page(number, count: 1) }
+            if query.text == "remote search" { return try Self.page(number, count: 1) }
             return try Self.page(number)
         }
         home.refresh()

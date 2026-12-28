@@ -139,7 +139,7 @@ final class GitHubClientTests: XCTestCase {
         XCTAssertTrue(transport.requests.isEmpty)
     }
 
-    func testInboxUsesAuthenticatedAuthorAndBoundedPagination() async throws {
+    func testInboxIncludesAuthoredAssignedAndReviewRequestedPRsWithBoundedPagination() async throws {
         let (client, transport, _) = makeClient(signedIn: true)
         transport.responses = [.json(#"{"login":"nek-12"}"#),
                                .json(search(items: (1...30).map(item).joined(separator: ","), total: 35)),
@@ -155,11 +155,24 @@ final class GitHubClientTests: XCTestCase {
         XCTAssertEqual(second.items.map(\.pr.number), Array(31...35))
         XCTAssertEqual(second.totalCount, 35)
         let query = URLComponents(url: transport.requests[1].url!, resolvingAgainstBaseURL: false)?.queryItems
-        XCTAssertEqual(query?.first { $0.name == "q" }?.value, "is:pr is:open author:nek-12")
+        XCTAssertEqual(query?.first { $0.name == "q" }?.value,
+                       "is:pr is:open (author:nek-12 OR assignee:nek-12 OR review-requested:nek-12)")
+        XCTAssertEqual(query?.first { $0.name == "advanced_search" }?.value, "true")
         XCTAssertEqual(query?.first { $0.name == "sort" }?.value, "created")
         XCTAssertEqual(query?.first { $0.name == "order" }?.value, "desc")
         XCTAssertEqual(query?.first { $0.name == "per_page" }?.value, "30")
         XCTAssertEqual(URLComponents(url: transport.requests[3].url!, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "page" }?.value, "2")
+    }
+
+    func testIndividualInboxFiltersApplyToServerSearch() async throws {
+        let (client, transport, _) = makeClient(signedIn: true)
+        for (scope, filter) in [(PRScope.authored, "author:nek-12"),
+                                (.assigned, "(assignee:nek-12 OR review-requested:nek-12)")] {
+            transport.responses = [.json(#"{"login":"nek-12"}"#), .json(search(items: "", total: 0))]
+            _ = try await client.pullRequests(query: "fix", scope: scope)
+            let query = URLComponents(url: transport.requests.last!.url!, resolvingAgainstBaseURL: false)?.queryItems
+            XCTAssertEqual(query?.first { $0.name == "q" }?.value, "is:pr is:open \(filter) \"fix\"")
+        }
     }
 
     func testInboxSearchIsServerSideAndRetainsScopeOnEveryPage() async throws {
@@ -171,7 +184,7 @@ final class GitHubClientTests: XCTestCase {
             XCTAssertEqual(result.items.first?.pr.number, page)
             let query = URLComponents(url: transport.requests.last!.url!, resolvingAgainstBaseURL: false)?.queryItems
             XCTAssertEqual(query?.first { $0.name == "q" }?.value,
-                           #"is:pr is:open author:nek-12 "fix" "OR" "(failure)""#)
+                           #"is:pr is:open (author:nek-12 OR assignee:nek-12 OR review-requested:nek-12) "fix" "OR" "(failure)""#)
             XCTAssertEqual(query?.first { $0.name == "page" }?.value, String(page))
         }
     }

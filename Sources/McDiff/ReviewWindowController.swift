@@ -13,7 +13,7 @@ final class ReviewWindowController: NSWindowController, NSTableViewDataSource, N
     private var signInSheet: GitHubSignInController?
     private var pendingPR: String?
     private(set) lazy var home = PRHomeController { [github] query, page in
-        try await github.pullRequests(query: query, page: page)
+        try await github.pullRequests(query: query.text, scope: query.scope, page: page)
     }
     private var store: ReviewStore?
     private var preferences = ReviewPreferences()
@@ -53,7 +53,7 @@ final class ReviewWindowController: NSWindowController, NSTableViewDataSource, N
     ]
     private let emptyToolbarOrder: [NSToolbarItem.Identifier] = [
         .init("welcomeSources"), .init("homeRefresh"), .init("status"), .flexibleSpace,
-        .init("pr-home-search"), .space, .init("account")
+        .init("pr-scope"), .space, .init("pr-home-search"), .space, .init("account")
     ]
     private let loadingToolbarOrder: [NSToolbarItem.Identifier] = [
         .init("home"), .init("status"), .flexibleSpace
@@ -101,6 +101,7 @@ final class ReviewWindowController: NSWindowController, NSTableViewDataSource, N
             let args = arguments
             store = try suppliedStore ?? ReviewStore()
             preferences = try store!.loadPreferences()
+            home.setScope(preferences.prScope)
             updateFilters()
             diff.softWrap = preferences.softWrap
             updateWrapButton()
@@ -172,6 +173,20 @@ final class ReviewWindowController: NSWindowController, NSTableViewDataSource, N
         _ = item("homeRefresh", "Refresh pull requests", .refresh, #selector(refresh))
         _ = item("account", "Sign in to GitHub", .account, #selector(accountAction))
         toolbarItems[home.searchItem.itemIdentifier] = home.searchItem
+        toolbarItems[home.scopeItem.itemIdentifier] = home.scopeItem
+        home.saveScope = { [weak self] scope in
+            guard let self else { return false }
+            var updated = self.preferences
+            updated.prScope = scope
+            do {
+                try self.store?.savePreferences(updated)
+                self.preferences = updated
+                return true
+            } catch {
+                self.showError(error, title: "Could not save pull request filter")
+                return false
+            }
+        }
         refreshButton = item("refresh", "Refresh", .refresh, #selector(refresh))
         refreshButton.toolTip = "Refresh comparison (⌘R)"
         let welcomeSources = NSToolbarItemGroup(itemIdentifier: .init("welcomeSources"),

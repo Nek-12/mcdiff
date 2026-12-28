@@ -1,5 +1,19 @@
 import Foundation
 
+public enum PRScope: String, CaseIterable, Codable, Sendable {
+    case all, authored, assigned
+
+    func filter(login: String) -> String {
+        let author = "author:\(login)"
+        let assigned = "assignee:\(login) OR review-requested:\(login)"
+        switch self {
+        case .all: return "(\(author) OR \(assigned))"
+        case .authored: return author
+        case .assigned: return "(\(assigned))"
+        }
+    }
+}
+
 public enum GitHubError: Error, LocalizedError, Sendable, Equatable {
     case unauthenticated
     case configuration
@@ -163,19 +177,20 @@ public actor GitHubClient {
         refresh = nil
     }
 
-    public func pullRequests(query: String = "", page: Int = 1) async throws -> PRPage {
+    public func pullRequests(query: String = "", scope: PRScope = .all, page: Int = 1) async throws -> PRPage {
         let pageSize = PRPage.pageSize
         let searchMaximum = 1000
         guard (1...((searchMaximum + pageSize - 1) / pageSize)).contains(page) else { throw GitHubError.invalidPage }
         guard !query.contains(where: { ":\"\\".contains($0) }) else { throw GitHubError.invalidSearch }
-        // Quote every word so Boolean operators and grouping cannot broaden the authored-open scope.
+        // Keep search words literal inside the open-PR and account filters.
         let terms = query.split(whereSeparator: \.isWhitespace).map { "\"\($0)\"" }.joined(separator: " ")
         let token = try await accessToken()
         let generation = generation
         let user = try await user(token: token)
-        let scope = "is:pr is:open author:\(user.login)"
+        let filter = "is:pr is:open \(scope.filter(login: user.login))"
         let response: SearchResponse = try await api(path: "/search/issues", token: token, query: [
-            URLQueryItem(name: "q", value: terms.isEmpty ? scope : "\(scope) \(terms)"),
+            URLQueryItem(name: "q", value: terms.isEmpty ? filter : "\(filter) \(terms)"),
+            URLQueryItem(name: "advanced_search", value: "true"),
             URLQueryItem(name: "sort", value: "created"), URLQueryItem(name: "order", value: "desc"),
             URLQueryItem(name: "per_page", value: String(pageSize)), URLQueryItem(name: "page", value: String(page))
         ])
