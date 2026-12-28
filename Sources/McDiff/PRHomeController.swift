@@ -4,6 +4,36 @@ import McDiffCore
 @MainActor
 final class PRHomeController: NSViewController, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate {
     typealias Loader = PRInbox.Loader
+    var saveScope: ((PRScope) -> Bool)?
+    private(set) lazy var scopeItem: NSToolbarItemGroup = {
+        let titles = PRScope.allCases.map { $0.rawValue.capitalized }
+        let group = NSToolbarItemGroup(itemIdentifier: .init("pr-scope"), titles: titles,
+            selectionMode: .selectOne, labels: titles, target: self, action: #selector(scopeChanged))
+        group.selectedIndex = 0
+        for (item, scope) in zip(group.subitems, PRScope.allCases) {
+            switch scope {
+            case .all: item.toolTip = "Show authored and assigned pull requests, including review requests"
+            case .authored: item.toolTip = "Show pull requests you opened"
+            case .assigned: item.toolTip = "Show pull requests assigned to you or awaiting your review"
+            }
+        }
+        return group
+    }()
+
+    func setScope(_ scope: PRScope) {
+        scopeItem.selectedIndex = PRScope.allCases.firstIndex(of: scope)!
+        guard scope != inbox.scope else { return }
+        if isViewLoaded { scroll.contentView.scroll(to: .zero) }
+        browserError = nil
+        inbox.select(scope)
+    }
+
+    @objc func scopeChanged() {
+        let index = scopeItem.selectedIndex
+        guard PRScope.allCases.indices.contains(index) else { return }
+        let scope = PRScope.allCases[index]
+        setScope(saveScope?(scope) == false ? inbox.scope : scope)
+    }
     let searchItem = NSSearchToolbarItem(itemIdentifier: NSToolbarItem.Identifier("pr-home-search"))
     var onOpenPR: ((String) -> Void)?
     var onResume: (() -> Void)?
@@ -41,7 +71,7 @@ final class PRHomeController: NSViewController, NSTableViewDataSource, NSTableVi
         searchItem.searchField.delegate = self
         searchItem.searchField.sendsSearchStringImmediately = true
         Icons.configureSearchField(searchItem.searchField)
-        searchItem.toolTip = "Search your open pull requests on GitHub. GitHub returns up to 1,000 results per search."
+        searchItem.toolTip = "Search open pull requests you authored, are assigned to, or were asked to review. GitHub returns up to 1,000 results per search."
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }

@@ -4,7 +4,11 @@ import McDiffCore
 /// A logical, server-sized inbox with only the viewport and its neighbours materialized.
 @MainActor
 final class PRInbox {
-    typealias Loader = @Sendable (String, Int) async throws -> PRPage
+    struct Query: Sendable {
+        var text = ""
+        var scope: PRScope = .all
+    }
+    typealias Loader = @Sendable (Query, Int) async throws -> PRPage
     var onChange: (() -> Void)?
     var onAuthenticationRequired: (() -> Void)?
     private(set) var count = 0
@@ -13,7 +17,8 @@ final class PRInbox {
 
     private let loader: Loader
     private let store = InboxStore()
-    private var query = ""
+    private var query = Query()
+    var scope: PRScope { query.scope }
     private var generation = UUID()
     private var request = UUID()
     private var task: Task<Void, Never>?
@@ -29,9 +34,15 @@ final class PRInbox {
     func item(at index: Int) -> PRSummary? { projection[index] }
 
     func search(_ query: String) {
-        guard query != self.query || !initialized else { return }
-        self.query = query
+        guard query != self.query.text || !initialized else { return }
+        self.query.text = query
         reset(debounce: true)
+    }
+
+    func select(_ scope: PRScope) {
+        guard scope != query.scope else { return }
+        query.scope = scope
+        if initialized { reset(debounce: false) }
     }
 
     func refresh() {

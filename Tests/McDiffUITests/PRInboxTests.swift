@@ -20,7 +20,8 @@ private actor PagedInboxLoader {
 
     func setTotalCount(_ count: Int) { totalCount = count }
 
-    func load(_ query: String, _ page: Int) async throws -> PRPage {
+    func load(_ request: PRInbox.Query, _ page: Int) async throws -> PRPage {
+        let query = request.text
         let index = calls.count
         calls.append(Call(query: query, page: page))
         if paused {

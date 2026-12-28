@@ -6,6 +6,7 @@ public enum DiffLayout: String, Codable, Sendable {
 }
 
 public struct ReviewPreferences: Codable, Sendable {
+    public var prScope: PRScope = .all
     public var filters: ReviewFilters
     public var repositoryMappings: [String: String]
     public var recentComparisons: [ComparisonRequest]
@@ -19,9 +20,10 @@ public struct ReviewPreferences: Codable, Sendable {
         self.softWrap = softWrap
         self.diffLayout = diffLayout
     }
-    private enum CodingKeys: String, CodingKey { case filters, repositoryMappings, recentComparisons, softWrap, diffLayout }
+    private enum CodingKeys: String, CodingKey { case filters, repositoryMappings, recentComparisons, softWrap, diffLayout, prScope }
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
+        prScope = try values.decodeIfPresent(PRScope.self, forKey: .prScope) ?? .all
         filters = try values.decode(ReviewFilters.self, forKey: .filters)
         repositoryMappings = try values.decode([String: String].self, forKey: .repositoryMappings)
         recentComparisons = try values.decode([ComparisonRequest].self, forKey: .recentComparisons)
